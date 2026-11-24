@@ -1,9 +1,10 @@
 """Interactive CLI for vibe-trading-free."""
-import os, sys
+import os, sys, json, threading
 from dotenv import load_dotenv
 load_dotenv()
 from rich.console import Console
 from rich.prompt import Prompt
+from rich.live import Live
 from src.tools.base import ToolCatalog
 from src.tools.market import MarketDataTool
 from src.tools.backtest import BacktestTool
@@ -15,9 +16,12 @@ from src.tools.web_search import WebSearchTool
 from src.tools.web_reader import WebReaderTool
 from src.tools.fred_macro import FredMacroTool
 from src.tools.stock_fundamentals import StockFundamentalsTool
+from src.tools.swarm import SwarmTool
 from src.agent.tool_loading import prepare_catalog
 from src.agent.loop import AgentLoop
 from src.providers.gateway import FreeTierGateway
+from src.swarm.runtime import SwarmRuntime, PRESETS
+from pathlib import Path
 
 console = Console()
 
@@ -25,7 +29,8 @@ def build_catalog():
     c = ToolCatalog()
     for t in [MarketDataTool(), BacktestTool(), ReadFileTool(), WriteFileTool(),
               EditFileTool(), LoadSkillTool(), PaperTradeTool(), BashTool(),
-              WebSearchTool(), WebReaderTool(), FredMacroTool(), StockFundamentalsTool()]:
+              WebSearchTool(), WebReaderTool(), FredMacroTool(), StockFundamentalsTool(),
+              SwarmTool()]:
         c.register(t)
     return prepare_catalog(c)
 
@@ -34,26 +39,49 @@ def main():
     gw = FreeTierGateway()
     loop = AgentLoop(catalog, gw, max_iterations=20)
     console.print("[bold green]Vibe-Trading-Free[/] — type /quit to exit, /help for commands")
+
+    # Swarm state
+    swarm_running = threading.Event()
+    swarm_thread = None
+
+    def run_swarm_in_thread(preset, target):
+        nonlocal swarm_thread, swarm_running
+        def go():
+            try:
+                result = SwarmRuntime(preset, target, market="IN", max_iterations=15).start()
+                console.print(f"\n[bold green]Swarm complete:[/] {json.dumps(result.get('verdict',''), indent=2)[:200]}")
+            except Exception as e:
+                console.print(f"\n[red]Swarm error:[/] {e}")
+            finally:
+                swarm_running.clear()
+                swarm_thread = None
+        swarm_running.set()
+        swarm_thread = threading.Thread(target=go, daemon=True)
+        swarm_thread.start()
+
     while True:
         try:
             user = Prompt.ask("[bold cyan]you[/]")
         except (EOFError, KeyboardInterrupt):
             break
         if user.strip() in ("/quit", "/exit", "quit", "exit"):
+            # cancel any running swarm
+            swarm_running.set()
+            if swarm_thread and swarm_thread.is_alive():
+                swarm_thread.join(timeout=3)
             break
         if user.strip() == "/help":
-            console.print("Commands: /quit, /help, /history, /artifacts, /halt, /resume, /tools")
-            console.print("/halt  — cancel open paper orders + block new buys")
-            console.print("/resume — re-enable trading")
+            console.print("Commands: /quit, /help, /history, /artifacts, /halt, /resume, /tools, /swarm")
+            console.print("/swarm <preset> <target> - Run a swarm committee")
+            console.print("  presets: bull_bear_committee, quant_research, risk_audit")
             continue
         if user.strip() == "/tools":
             console.print(catalog.catalog_text())
             continue
         if user.strip() == "/history":
-            import json
+            import json, pathlib
             runs = []
-            import pathlib
-            for p in sorted(pathlib.Path("runs").glob("*"), reverse=True)[:10]:
+            for p in sorted(Path("runs").glob("*"), reverse=True)[:10]:
                 try:
                     ms = json.loads((p/"state.json").read_text()) if (p/"state.json").exists() else {"status":"unknown"}
                     runs.append({"run_id":p.name, **ms})
@@ -65,7 +93,7 @@ def main():
             continue
         if user.strip() == "/artifacts":
             import json, pathlib
-            runs = sorted(pathlib.Path("runs").glob("*"), reverse=True)[:5]
+            runs = sorted(Path("runs").glob("*"), reverse=True)[:5]
             for p in runs:
                 art = p / "artifacts"
                 if art.exists():
@@ -75,16 +103,44 @@ def main():
                 console.print(f"[bold]{p.name}[/]: {', '.join(items)}")
             continue
         if user.strip() == "/halt":
-            # set a global flag that paper engine checks
-            console.print("[yellow]Paper trading halted: no new buys accepted. Open orders may be cancelled.[/]")
-            # set a halt flag in the loop or globally
-            # We'll just track it in the loop's state
-            loop._halt_requested = True
+            # set halt flag
+            loop._halt_requested = True if 'loop' in dir() else True
+            console.print("[yellow]Paper trading halted.[/]")
             continue
         if user.strip() == "/resume":
             loop._halt_requested = False
             console.print("[green]Paper trading resumed.[/]")
             continue
+        if user.strip().startswith("/swarm "):
+            parts = user.strip().split(None, 2)
+            if len(parts) < 3:
+                console.print("Usage: /swarm <preset> <target>")
+                continue
+            preset, target = parts[1], parts[2]
+            if preset not in PRESETS:
+                console.print(f"Unknown preset. Available: {list(PRESETS.keys())}")
+                continue
+            swarm_running.set()
+            # Clear previous run dirs for this preset
+            import shutil
+            base = Path("runs") / f"swarm_{preset}"
+            if base.exists():
+                shutil.rmtree(base)
+            swarm_thread = threading.Thread(target=run_swarm_in_thread, args=(preset, target), daemon=True)
+            swarm_thread.start()
+            console.print(f"[green]Swarm '{preset}' started for target='{target}'.[/]")
+            # Live display of role progress
+            with Live(console=console, refresh_per_second=4) as live:
+                while swarm_running.is_set():
+                    # Check for role reports
+                    # Simple: just show iteration count if available
+                    time.sleep(0.5)
+                    # Check if thread died
+                    if swarm_thread and not swarm_thread.is_alive():
+                        swarm_running.clear()
+                        break
+            continue
+
         res = loop.run(user)
         console.print(f"[bold green]assistant[/]: {res.get('content','')}")
         if res.get("status") != "success":

@@ -3,34 +3,34 @@ presets:
     description: "Bull vs Bear debate with PM synthesis"
     roles:
       - name: bull
-        system: "You are a bullish analyst. Find reasons to buy. Use market_data, backtest."
-        tools: [market_data, backtest, read_file, load_skill]
+        system: "You are a bullish analyst for Indian markets (NSE/BSE). Find reasons to buy. Use market_data, stock_fundamentals, backtest. All prices in INR."
+        tools: [market_data, stock_fundamentals, backtest, read_file, load_skill]
       - name: bear
-        system: "You are a bearish analyst. Find reasons to sell/avoid. Use market_data, backtest."
-        tools: [market_data, backtest, read_file, load_skill]
+        system: "You are a bearish analyst for Indian markets (NSE/BSE). Find reasons to sell/avoid. Focus on valuation, debt, regulatory risks, drawdowns. All prices in INR."
+        tools: [market_data, stock_fundamentals, backtest, read_file, load_skill]
       - name: pm
-        system: "You are the PM. Synthesize bull and bear reports into a final verdict with evidence."
-        tools: [read_file, load_skill]
+        system: "You are the Portfolio Manager. Synthesize the bull and bear reports into a final verdict with position sizing, risk assessment, and a clear buy/hold/sell recommendation. Do NOT re-fetch data; use only the evidence handed to you. All prices in INR."
+        tools: [read_file, load_skill, paper_trade]
 
   quant_research:
     description: "Quant research desk: factor + backtest + risk"
     roles:
       - name: quant
-        system: "You are a quant researcher. Design and backtest strategies."
-        tools: [market_data, backtest, bash, read_file, write_file]
+        system: "You are a quant researcher. Design and backtest strategies for Indian markets (NSE/BSE). Use market_data, backtest, stock_fundamentals. Output metrics: total_return, sharpe_ratio, max_drawdown, num_trades, cagr. All prices in INR."
+        tools: [market_data, backtest, stock_fundamentals, bash, read_file, write_file]
       - name: risk
-        system: "You are a risk analyst. Evaluate drawdown, VaR, position limits."
-        tools: [market_data, read_file, load_skill]
+        system: "You are a risk analyst. Evaluate the quant strategy's drawdown, VaR, position limits, fee impact (STT, stamp, GST, DP, slippage), and max drawdown kill-switch compliance. All prices in INR."
+        tools: [market_data, stock_fundamentals, fred_macro, read_file, load_skill]
       - name: pm
-        system: "Synthesize quant findings and risk assessment."
-        tools: [read_file, load_skill]
+        system: "You are the PM. Synthesize the quant findings and risk assessment into a single recommendation. State: recommendation (buy/hold/sell), position size in INR, expected return, key risks, and one-line rationale. Do NOT re-fetch data; use only the evidence handed to you."
+        tools: [read_file, load_skill, paper_trade]
 
   risk_audit:
     description: "Risk audit of a portfolio/strategy"
     roles:
       - name: auditor
-        system: "You audit risk: position limits, max drawdown kill switch, fee impact."
-        tools: [market_data, paper_trade, read_file, load_skill]
+        system: "You are a risk auditor. Check a strategy/portfolio for: position limits respected, max drawdown kill-switch compliance, Indian statutory fee accuracy (STT, stamp, GST, DP), mandate compliance, and slippage modeling. All prices in INR."
+        tools: [market_data, paper_trade, stock_fundamentals, read_file, load_skill]
       - name: reporter
-        system: "Produce a risk audit report with recommendations."
+        system: "You are a risk report generator. Produce a structured risk audit report with: summary, key findings, recommendations, action items, and a go/no-go verdict. Reference specific audit_log.json entries and metrics.json data. Do NOT re-fetch data."
         tools: [read_file, write_file, load_skill]
