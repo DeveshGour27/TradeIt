@@ -24,12 +24,16 @@ def run_serve():
         from src.tools.load_skill import LoadSkillTool
         from src.tools.paper_trade import PaperTradeTool
         from src.tools.bash_tool import BashTool
+from src.tools.web_search import WebSearchTool
+from src.tools.web_reader import WebReaderTool
+from src.tools.fred_macro import FredMacroTool
+from src.tools.stock_fundamentals import StockFundamentalsTool
         from src.agent.tool_loading import prepare_catalog
         from src.agent.loop import AgentLoop
         from src.providers.gateway import FreeTierGateway
         c = ToolCatalog()
         for t in [MarketDataTool(), BacktestTool(), ReadFileTool(), WriteFileTool(),
-                  EditFileTool(), LoadSkillTool(), PaperTradeTool(), BashTool()]:
+                  EditFileTool(), LoadSkillTool(), PaperTradeTool(), BashTool(), WebSearchTool(), WebReaderTool(), FredMacroTool(), StockFundamentalsTool()]:
             c.register(t)
         catalog = prepare_catalog(c)
         gw = FreeTierGateway()

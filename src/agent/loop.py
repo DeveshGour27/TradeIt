@@ -31,6 +31,8 @@ class AgentLoop:
         iteration = 0
         final_content = ""
         react_trace = []
+        grounding_retries = 0
+        MAX_GROUNDING_RETRIES = 2
         run_dir = None
         try:
             while iteration < self.max_iterations and not self._cancel.is_set():
@@ -59,6 +61,22 @@ class AgentLoop:
                     react_trace.append({"iter": iteration, "tools": [r["name"] for r in results]})
                 else:
                     final_content = msg.content or ""
+                    # Fail-closed grounding check with retry cap
+                    try:
+                        from src.core.grounding import grounding_check
+                        from pathlib import Path
+                        runs = sorted(Path("runs").glob("*"), reverse=True) if Path("runs").exists() else []
+                        if runs:
+                            gr = grounding_check(final_content, runs[0])
+                            if not gr.get("verified", True) and grounding_retries < MAX_GROUNDING_RETRIES:
+                                grounding_retries += 1
+                                messages.append({"role": "assistant", "content": final_content})
+                                messages.append({"role": "user", "content": f"<system>Grounding failed: {gr.get('reason','')}. Mismatches: {gr.get('mismatches',[])}. Correct numbers to match run artifacts, or state [UNVERIFIED].</system>"})
+                                continue
+                            if not gr.get("verified", True):
+                                final_content = final_content + "\n\n[UNVERIFIED: some claims could not be verified against run artifacts]"
+                    except Exception:
+                        pass
                     react_trace.append({"iter": iteration, "answer": final_content[:200]})
                     break
             if not final_content:

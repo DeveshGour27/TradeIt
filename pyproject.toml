@@ -16,7 +16,7 @@ dependencies = [
     "python-dotenv>=1.0",
     "rich>=13.0",
     "pyyaml>=6.0",
-    "duckduckgo-search>=5.0",
+    "ddgs>=9.0",
 ]
 
 [project.scripts]
