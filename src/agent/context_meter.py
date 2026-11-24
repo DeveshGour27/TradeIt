@@ -1,4 +1,4 @@
-"""Real token metering + compaction budget for free-tier limits."""
+"""Real token metering + compaction budget — provider-aware tail."""
 import json
 from dataclasses import dataclass
 
@@ -8,26 +8,30 @@ def estimate_tokens(messages, tool_schema_tokens=0):
 @dataclass
 class CompactionBudget:
     window: int
-    micro_at: int
-    collapse_at: int
-    compact_at: int
+    micro_at: int        # prune old results first
+    collapse_at: int     # fold long text blocks
+    compact_at: int      # LLM auto summary
+    tail_tokens: int = 2500  # provider-aware tail (free-tier default)
 
 class ContextMeter:
-    def __init__(self, budget_tokens=6000):
+    def __init__(self, budget_tokens=6000, tail_tokens=2500):
         self.budget = budget_tokens
         self.static_tokens = 0
         self.learned_window = None
+        self.tail_tokens = tail_tokens
 
     def tokens(self, messages, tool_schema_tokens=0):
         return estimate_tokens(messages, tool_schema_tokens) + self.static_tokens
 
-    def budget_for(self, messages, tool_schema_tokens=0):
+    def budget_for(self, messages, tool_schema_tokens=0, tail_tokens=None):
         t = self.tokens(messages, tool_schema_tokens)
+        tt = tail_tokens or self.tail_tokens
         return CompactionBudget(
             window=self.learned_window or self.budget,
-            micro_at=int(self.budget * 0.75),
-            collapse_at=int(self.budget * 0.85),
+            micro_at=int(self.budget * 0.70),
+            collapse_at=int(self.budget * 0.80),
             compact_at=int(self.budget * 0.95),
+            tail_tokens=tt,
         ), t
 
     def should_microcompact(self, current, target):
