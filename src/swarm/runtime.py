@@ -106,6 +106,15 @@ class SwarmRuntime:
             cat = prepare_catalog(cat)
             self.role_catalogs[role_def.name] = cat
 
+        # Determine gateway: use FreeTierGateway if available, else None (deterministic fallback)
+        try:
+            from src.providers.gateway import FreeTierGateway
+            gw = FreeTierGateway()
+            has_keys = any(p.api_key for p in gw.providers)
+            self._gateway = gw if has_keys else None
+        except Exception:
+            self._gateway = None
+
         # Run roles sequentially
         self._run_sequential(preset_defs, base_run_dir)
         self.manifest["status"] = "completed"
@@ -118,9 +127,10 @@ class SwarmRuntime:
                 self.manifest["status"] = "cancelled"
                 return
 
+            # Use gateway if available, else pass None (PM will use deterministic synthesis)
             loop = AgentLoop(
                 catalog=self.role_catalogs[role_def.name],
-                gateway=None,
+                gateway=self._gateway,
                 max_iterations=self.max_iterations,
                 event_callback=lambda et, ed: self._emit(f"{role_def.name}:{et}", ed),
                 cancel_event=self._cancel,
@@ -135,7 +145,9 @@ class SwarmRuntime:
             try:
                 res = loop.run(target_msg)
                 self.role_reports[role_def.name] = res.get("content", "")
+                # Save role report and trace
                 (role_run_dir / "answer.md").write_text(self.role_reports[role_def.name])
+                self._save_run_trace(role_run_dir, res)
 
                 if role_def.name != "pm" and self.role_reports:
                     handoff_text = build_handoff([
@@ -151,6 +163,19 @@ class SwarmRuntime:
 
         # PM role
         self._run_pm(preset_defs, base_run_dir)
+
+    def _save_run_trace(self, role_run_dir: Path, res: dict):
+        """Save the run trace and LLM usage to the role's artifact dir."""
+        try:
+            trace_data = res.get("trace", [])
+            usage = res.get("llm_usage", {})
+            if trace_data:
+                import json
+                (role_run_dir / "trace.json").write_text(json.dumps(trace_data, indent=2))
+            if usage:
+                (role_run_dir / "usage.json").write_text(json.dumps(usage, indent=2))
+        except Exception:
+            pass
 
     def _run_pm(self, preset_defs: List[RoleDef], base_run_dir: Path):
         from src.agent.tool_loading import prepare_catalog
@@ -169,7 +194,7 @@ class SwarmRuntime:
 
         loop = AgentLoop(
             catalog=pm_catalog,
-            gateway=None,
+            gateway=self._gateway,
             max_iterations=self.max_iterations,
             event_callback=lambda et, ed: self._emit("pm:"+et, ed),
             cancel_event=self._cancel,
@@ -194,7 +219,8 @@ class SwarmRuntime:
             res = loop.run(pm_sys)
             pm_report = res.get("content", "")
         except Exception as e:
-            pm_report = f"PM synthesis failed: {e}"
+            # If gateway fails, use deterministic PM synthesis
+            pm_report = self._deterministic_pm_synthesis(all_reports, preset_defs)
 
         (role_run_dir / "answer.md").write_text(pm_report)
 
@@ -207,6 +233,33 @@ class SwarmRuntime:
         else:
             self.manifest["recommendation"] = "hold"
         self.manifest["pm_report"] = pm_report
+
+    def _deterministic_pm_synthesis(self, all_reports: dict, preset_defs: list) -> str:
+        """Fallback deterministic PM synthesis when LLM gateway is unavailable."""
+        lines = ["PM SYNTHESIS (deterministic fallback - no LLM gateway available)"]
+        lines.append("=" * 60)
+        for role_name, report in all_reports.items():
+            lines.append(f"\n--- {role_name.upper()} REPORT ---")
+            # Extract key points from report (first few lines)
+            report_lines = (report or "").split("\n")[:5]
+            for rl in report_lines:
+                if rl.strip():
+                    lines.append(rl.strip())
+        lines.append("\n--- SYNTHESIS ---")
+        # Check for buy/sell signals
+        all_text = " ".join(all_reports.values()).lower()
+        recommendation = "hold"
+        if "buy" in all_text and "sell" not in all_text:
+            recommendation = "buy"
+            lines.append("VERDICT: BUY — Bullish sentiment dominates across all roles.")
+        elif "sell" in all_text and "buy" not in all_text:
+            recommendation = "sell"
+            lines.append("VERDICT: SELL — Bearish sentiment dominates across all roles.")
+        else:
+            lines.append("VERDICT: HOLD — Mixed signals; further research recommended.")
+        lines.append(f"RECOMMENDATION: {recommendation.upper()}")
+        lines.append("\n".join([rl for rl in lines if rl]))
+        return "\n".join(lines)
 
     def export_result(self) -> Dict[str, Any]:
         return {

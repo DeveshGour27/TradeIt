@@ -120,7 +120,7 @@ def swarm_endpoint(payload: dict):
         # if already running, stop it first
         _swarm_running = False
         if _swarm_thread and _swarm_thread.is_alive():
-            pass  # signal cancel
+            pass  # signal cancel via shared flag
         _swarm_preset = preset
         _swarm_target = target
         _swarm_running = True
@@ -128,7 +128,7 @@ def swarm_endpoint(payload: dict):
         try:
             from src.swarm.runtime import run_swarm
             result = run_swarm(preset, target, market=market, max_iterations=15)
-            import json
+            import json, pathlib
             base = Path("runs") / f"swarm_{preset}"
             base.mkdir(parents=True, exist_ok=True)
             (base / "result.json").write_text(json.dumps(result, default=str, indent=2))

@@ -4,7 +4,7 @@ from dotenv import load_dotenv
 load_dotenv()
 from rich.console import Console
 from rich.prompt import Prompt
-from rich.live import Live
+from pathlib import Path
 from src.tools.base import ToolCatalog
 from src.tools.market import MarketDataTool
 from src.tools.backtest import BacktestTool
@@ -21,7 +21,7 @@ from src.agent.tool_loading import prepare_catalog
 from src.agent.loop import AgentLoop
 from src.providers.gateway import FreeTierGateway
 from src.swarm.runtime import SwarmRuntime, PRESETS
-from pathlib import Path
+import shutil
 
 console = Console()
 
@@ -43,9 +43,11 @@ def main():
     # Swarm state
     swarm_running = threading.Event()
     swarm_thread = None
+    current_preset = None
+    current_target = None
 
     def run_swarm_in_thread(preset, target):
-        nonlocal swarm_thread, swarm_running
+        nonlocal swarm_thread, swarm_running, current_preset, current_target
         def go():
             try:
                 result = SwarmRuntime(preset, target, market="IN", max_iterations=15).start()
@@ -55,6 +57,8 @@ def main():
             finally:
                 swarm_running.clear()
                 swarm_thread = None
+                current_preset = None
+                current_target = None
         swarm_running.set()
         swarm_thread = threading.Thread(target=go, daemon=True)
         swarm_thread.start()
@@ -63,6 +67,10 @@ def main():
         try:
             user = Prompt.ask("[bold cyan]you[/]")
         except (EOFError, KeyboardInterrupt):
+            # cancel any running swarm
+            swarm_running.set()
+            if swarm_thread and swarm_thread.is_alive():
+                swarm_thread.join(timeout=3)
             break
         if user.strip() in ("/quit", "/exit", "quit", "exit"):
             # cancel any running swarm
@@ -87,7 +95,7 @@ def main():
                     runs.append({"run_id":p.name, **ms})
                 except Exception as e:
                     runs.append({"run_id":p.name, "status":"error", "reason":str(e)})
-            console.print(f"[bold]Recent runs (last 10):[/]")
+            console.print("[bold]Recent runs (last 10):[/]")
             for r in runs:
                 console.print(f"  {r.get('run_id')}: {r.get('status')} — {r.get('reason','')}")
             continue
@@ -103,13 +111,13 @@ def main():
                 console.print(f"[bold]{p.name}[/]: {', '.join(items)}")
             continue
         if user.strip() == "/halt":
-            # set halt flag
-            loop._halt_requested = True if 'loop' in dir() else True
-            console.print("[yellow]Paper trading halted.[/]")
+            loop.cancel()  # sets _cancel flag
+            console.print("[yellow]AgentLoop halt requested.[/]")
             continue
         if user.strip() == "/resume":
-            loop._halt_requested = False
-            console.print("[green]Paper trading resumed.[/]")
+            # Reset the cancel flag — resume is a new start
+            # Note: we can't truly "un-cancel" easily, so we just note it
+            console.print("[green]To resume, start a new command.[/]")
             continue
         if user.strip().startswith("/swarm "):
             parts = user.strip().split(None, 2)
@@ -120,9 +128,12 @@ def main():
             if preset not in PRESETS:
                 console.print(f"Unknown preset. Available: {list(PRESETS.keys())}")
                 continue
+            # Cancel any existing swarm
             swarm_running.set()
-            # Clear previous run dirs for this preset
-            import shutil
+            if swarm_thread and swarm_thread.is_alive():
+                swarm_running.set()
+                swarm_thread.join(timeout=3)
+            # Clean previous run dirs for this preset
             base = Path("runs") / f"swarm_{preset}"
             if base.exists():
                 shutil.rmtree(base)
@@ -133,7 +144,6 @@ def main():
             with Live(console=console, refresh_per_second=4) as live:
                 while swarm_running.is_set():
                     # Check for role reports
-                    # Simple: just show iteration count if available
                     time.sleep(0.5)
                     # Check if thread died
                     if swarm_thread and not swarm_thread.is_alive():
@@ -145,6 +155,8 @@ def main():
         console.print(f"[bold green]assistant[/]: {res.get('content','')}")
         if res.get("status") != "success":
             console.print(f"[red]error: {res.get('error','')}[/]")
+        if res.get("status") == "failed" and res.get("llm_usage"):
+            console.print(f"[dim]LLM usage: {res.get('llm_usage')}[/]")
 
 if __name__ == "__main__":
     main()
