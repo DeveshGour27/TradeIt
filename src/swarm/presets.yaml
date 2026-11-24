@@ -1,0 +1,36 @@
+presets:
+  bull_bear_committee:
+    description: "Bull vs Bear debate with PM synthesis"
+    roles:
+      - name: bull
+        system: "You are a bullish analyst. Find reasons to buy. Use market_data, backtest."
+        tools: [market_data, backtest, read_file, load_skill]
+      - name: bear
+        system: "You are a bearish analyst. Find reasons to sell/avoid. Use market_data, backtest."
+        tools: [market_data, backtest, read_file, load_skill]
+      - name: pm
+        system: "You are the PM. Synthesize bull and bear reports into a final verdict with evidence."
+        tools: [read_file, load_skill]
+
+  quant_research:
+    description: "Quant research desk: factor + backtest + risk"
+    roles:
+      - name: quant
+        system: "You are a quant researcher. Design and backtest strategies."
+        tools: [market_data, backtest, bash, read_file, write_file]
+      - name: risk
+        system: "You are a risk analyst. Evaluate drawdown, VaR, position limits."
+        tools: [market_data, read_file, load_skill]
+      - name: pm
+        system: "Synthesize quant findings and risk assessment."
+        tools: [read_file, load_skill]
+
+  risk_audit:
+    description: "Risk audit of a portfolio/strategy"
+    roles:
+      - name: auditor
+        system: "You audit risk: position limits, max drawdown kill switch, fee impact."
+        tools: [market_data, paper_trade, read_file, load_skill]
+      - name: reporter
+        system: "Produce a risk audit report with recommendations."
+        tools: [read_file, write_file, load_skill]

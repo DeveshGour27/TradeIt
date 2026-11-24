@@ -1,0 +1,27 @@
+[project]
+name = "vibe-trading-free"
+version = "0.1.0"
+description = "100% free-tier recreation of Vibe-Trading core architecture (India NSE/BSE)"
+requires-python = ">=3.11"
+license = "MIT"
+dependencies = [
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.27",
+    "pydantic>=2.0",
+    "httpx>=0.27",
+    "openai>=1.30",
+    "yfinance>=0.2.30",
+    "pandas>=2.0",
+    "numpy>=1.24",
+    "python-dotenv>=1.0",
+    "rich>=13.0",
+    "pyyaml>=6.0",
+    "duckduckgo-search>=5.0",
+]
+
+[project.scripts]
+vibe-free = "src.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*"]
