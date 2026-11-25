@@ -3,20 +3,36 @@ import sqlite3, json
 from pathlib import Path
 from datetime import datetime
 from .ticker import normalize
-from .indian_fees import compute_fees
+from .indian_fees import compute_fees, normalize_product
 
 DB_PATH = Path("data/paper.db")
 
 class PaperEngine:
     max_drawdown_pct = 15.0  # class-level default
+    max_position_pct = 10.0   # max % of NAV per position
+    max_total_positions = 5   # max concurrent positions
+    # sector exposure tracked with 30-day TTL cache in SQLite
 
     def __init__(self, db_path=DB_PATH):
-        self.db_path = db_path
+        self.db_path = Path(db_path)  # normalize to Path
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(str(db_path))
+        self.conn = sqlite3.connect(str(self.db_path))
         self.conn.row_factory = sqlite3.Row
+        # Initialize schema tables if they don't exist
+        self._init_tables()
         self._ensure_account()
-        self.peak_nav = 1000000.0  # default starting capital
+        row = self.conn.execute("SELECT capital FROM account WHERE id=1").fetchone()
+        self.peak_nav = float(row["capital"]) if row and row["capital"] else 1000000.0
+        self._sector_cache_ttl = 0  # seconds; 0 = cache disabled until first fetch
+        self._sector_cache = {}     # symbol -> (sector, expiry_ts)
+
+    def _init_tables(self):
+        """Create tables if they don't exist."""
+        with self.conn:
+            self.conn.execute("""CREATE TABLE IF NOT EXISTS account (id INTEGER PRIMARY KEY, capital REAL, cash REAL)""")
+            self.conn.execute("""CREATE TABLE IF NOT EXISTS positions (symbol TEXT, qty REAL, avg_price REAL, product TEXT)""")
+            self.conn.execute("""CREATE TABLE IF NOT EXISTS trades (symbol TEXT, side TEXT, qty REAL, price REAL, product TEXT, fees TEXT, ts TEXT)""")
+            self.conn.execute("""CREATE TABLE IF NOT EXISTS audit (event TEXT, detail TEXT, ts TEXT)""")
 
     def _ensure_account(self):
         if self.conn.execute("SELECT COUNT(*) FROM account").fetchone()[0] == 0:
@@ -26,36 +42,99 @@ class PaperEngine:
     def get_cash(self):
         return self.conn.execute("SELECT cash FROM account WHERE id=1").fetchone()["cash"]
 
+    def get_audit_log(self):
+        """Return audit log entries as list of dicts."""
+        rows = self.conn.execute("SELECT event, detail, ts FROM audit ORDER BY ts DESC").fetchall()
+        return [dict(r) for r in rows]
+
     def get_positions(self):
         rows = self.conn.execute("SELECT * FROM positions").fetchall()
         return [dict(r) for r in rows]
 
-    def get_nav(self, prices: dict):
+    def get_nav(self, prices: dict | None = None):
+        prices = prices or {}
         cash = self.get_cash()
         positions = self.get_positions()
+        positions_value = 0.0
         unrealized = 0.0
         for p in positions:
             sym = p["symbol"]
-            if sym in prices:
-                unrealized += (prices[sym] - p["avg_price"]) * p["qty"]
-        total_nav = cash + unrealized
-        # track peak for drawdown
+            price = prices.get(sym)
+            if price is None:
+                price = prices.get(normalize(sym), p["avg_price"])
+            positions_value += price * p["qty"]
+            unrealized += (price - p["avg_price"]) * p["qty"]
+        total_nav = cash + positions_value
         if total_nav > self.peak_nav:
             self.peak_nav = total_nav
-        drawdown_pct = (self.peak_nav - total_nav) / self.peak_nav * 100 if self.peak_nav else 0
-        # kill switch
+        drawdown_pct = max(0.0, (self.peak_nav - total_nav) / self.peak_nav * 100) if self.peak_nav else 0.0
         kill = drawdown_pct >= self.max_drawdown_pct
-        return {"cash": round(cash, 2), "unrealized_pnl": round(unrealized, 2),
-                "total_nav": round(total_nav, 2), "positions": positions,
-                "drawdown_pct": round(drawdown_pct, 2), "kill_switch": kill}
+        return {
+            "cash": round(cash, 2),
+            "positions_value": round(positions_value, 2),
+            "unrealized_pnl": round(unrealized, 2),
+            "total_nav": round(total_nav, 2),
+            "peak_nav": round(self.peak_nav, 2),
+            "positions": positions,
+            "drawdown_pct": round(drawdown_pct, 2),
+            "kill_switch": kill,
+        }
+
+    def get_portfolio(self, prices: dict | None = None):
+        """Return full portfolio NAV snapshot (alias for get_nav)."""
+        return self.get_nav(prices)
+
+    def _get_sector(self, symbol: str) -> str:
+        """Get sector for symbol with 30-day TTL cache."""
+        now = __import__('time').time()
+        # Check cache
+        if symbol in self._sector_cache:
+            sector, expiry = self._sector_cache[symbol]
+            if now < expiry:
+                return sector
+        # Fetch from yfinance
+        try:
+            tkr = normalize(symbol)
+            # Strip .NS/.BO for yfinance.info lookup
+            tkr_base = tkr.rsplit('.', 1)[0]
+            info = yf.Ticker(tkr_base).info
+            sector = info.get('sector', 'Unknown')
+        except Exception:
+            sector = 'Unknown'
+        # Cache with 30-day TTL
+        self._sector_cache[symbol] = (sector, now + 30 * 24 * 3600)
+        return sector
 
     def place_order(self, symbol, side, qty, price, product="DELIVERY", slippage_bps=5, dp_charge=15.93):
         # KILL SWITCH: check drawdown before accepting order
         nav = self.get_nav({})
         if nav.get("kill_switch"):
             return {"status": "rejected", "reason": f"kill switch triggered: drawdown {nav.get('drawdown_pct',0):.1f}% >= {self.max_drawdown_pct}%"}
+        
+        # POSITION LIMIT CHECKS
+        # Check max total positions
+        positions = self.get_positions()
+        if len(positions) >= self.max_total_positions and side == "BUY":
+            # Check if adding this position exceeds limit or replaces existing
+            existing_symbols = [p["symbol"] for p in positions]
+            if symbol not in existing_symbols:
+                return {"status": "rejected", "reason": f"max {self.max_total_positions} positions exceeded"}
+        
+        # Check max position % of NAV
+        nav_data = self.get_nav({})
+        total_nav = nav_data.get("total_nav", 1000000.0)
+        position_value = qty * price
+        if position_value > total_nav * (self.max_position_pct / 100):
+            return {"status": "rejected", "reason": f"position value {position_value:.2f} exceeds {self.max_position_pct}% of NAV ({total_nav:.2f})"}
+        
         symbol = normalize(symbol)
         side = side.upper()
+        explicit_intraday = str(product or "").strip().upper() in ("INTRADAY", "MIS")
+        product = normalize_product(product)
+        if side == "SELL" and not explicit_intraday:
+            existing = self.conn.execute("SELECT product FROM positions WHERE symbol=?", (symbol,)).fetchone()
+            if existing and existing["product"]:
+                product = normalize_product(existing["product"])
         fees = compute_fees(qty, price, side, product, slippage_bps, dp_charge)
         exec_price = price * (1 + (slippage_bps/10000.0 if side=="BUY" else -slippage_bps/10000.0))
         cost = qty * exec_price + fees.total
@@ -90,10 +169,11 @@ class PaperEngine:
         self.conn.execute("INSERT INTO trades (symbol, side, qty, price, product, fees, ts) VALUES (?,?,?,?,?,?,?)",
                           (symbol, side, qty, exec_price, product, json.dumps(fees.__dict__), datetime.now().isoformat()))
         self.conn.execute("INSERT INTO audit (event, detail, ts) VALUES (?,?,?)",
-                          ("ORDER", json.dumps({"symbol": symbol, "side": side, "qty": qty, "price": exec_price, "fees": fees.__dict__}), datetime.now().isoformat()))
+                          ("ORDER", json.dumps({"symbol": symbol, "side": side, "qty": qty, "price": exec_price, "product": product, "fees": fees.__dict__}), datetime.now().isoformat()))
         self.conn.commit()
         # update peak nav after order
         nav = self.get_nav({})
-        return {"status": "filled", "symbol": symbol, "side": side, "qty": qty, "exec_price": round(exec_price, 2),
-                "fees": fees.__dict__, "cash": round(nav["cash"], 2),
-                "kill_switch": nav.get("kill_switch", False)}
+        fees_dict = dict(fees.__dict__)
+        return {"status": "filled", "symbol": symbol, "side": side, "qty": qty, "product": product,
+                "exec_price": round(exec_price, 2), "fees": fees_dict, "total_fees": fees_dict["total"],
+                "cash": round(nav["cash"], 2), "kill_switch": nav.get("kill_switch", False)}

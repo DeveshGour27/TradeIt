@@ -7,15 +7,24 @@ from pathlib import Path
 
 class BacktestTool(BaseTool):
     name = "backtest"
-    description = "Run a Python backtest script in a sandboxed subprocess. Outputs trades.csv, equity.csv, metrics.json."
+    description = (
+        "Run a Python backtest script in an AST-scrubbed sandbox. "
+        "Preloaded helper: save_artifacts(trades_df=..., equity_df=..., metrics_dict=...). "
+        "Allowed imports: yfinance, pandas, numpy, json, csv, math, datetime, statistics, typing, strategies. "
+        "Do NOT import os/sys or call open()."
+    )
     parameters = {"type": "object", "properties": {"code": {"type": "string"}, "timeout": {"type": "integer"}}, "required": ["code"]}
     readonly = False
     def execute(self, code="", timeout=120, **kw):
         violations = scrub(code)
         if violations:
-            return json.dumps({"status": "blocked", "violations": violations})
+            return json.dumps({
+                "status": "blocked",
+                "violations": violations,
+                "hint": "Allowed imports: yfinance, pandas, numpy, json, csv, math, datetime, statistics, strategies. Use save_artifacts() instead of open()/os."
+            })
         store = RunStateStore()
-        run_dir = store.create_run_dir()
+        run_dir = store.create_run_dir().resolve()
         (run_dir / "code" / "strategy.py").write_text(code)
         result = run_sandbox(code, timeout=timeout, workdir=str(run_dir))
         store.save_request(run_dir, "backtest", {"timeout": timeout})

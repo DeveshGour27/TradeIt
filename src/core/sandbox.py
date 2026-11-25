@@ -2,7 +2,7 @@
 import ast, subprocess, sys, resource, tempfile, os, json
 from pathlib import Path
 
-SAFE_IMPORTS = {"yfinance", "pandas", "numpy", "json", "csv", "math", "datetime", "statistics", "typing"}
+SAFE_IMPORTS = {"yfinance", "pandas", "numpy", "json", "csv", "math", "datetime", "statistics", "typing", "strategies"}
 BLOCKED_CALLS = {"eval", "exec", "compile", "open", "__import__", "getattr", "setattr", "input"}
 
 class ASTScrubber(ast.NodeVisitor):
@@ -32,7 +32,53 @@ def scrub(code: str) -> list[str]:
     return s.violations
 
 HELPER_CODE = '''
-import json, os
+import json, math, os
+try:
+    import numpy as _np
+except Exception:
+    _np = None
+
+def _sanitize_json(obj):
+    if obj is None or isinstance(obj, (str, int)):
+        return obj
+    if isinstance(obj, bool):
+        return obj
+    if isinstance(obj, float):
+        return None if (math.isnan(obj) or math.isinf(obj)) else obj
+    if _np is not None:
+        if isinstance(obj, _np.bool_):
+            return bool(obj)
+        if isinstance(obj, _np.integer):
+            return int(obj)
+        if isinstance(obj, _np.floating):
+            v = float(obj)
+            return None if (math.isnan(v) or math.isinf(v)) else v
+        if isinstance(obj, _np.ndarray):
+            return [_sanitize_json(x) for x in obj.tolist()]
+    if isinstance(obj, dict):
+        return {str(k): _sanitize_json(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple, set)):
+        return [_sanitize_json(x) for x in obj]
+    if hasattr(obj, "tolist"):
+        return _sanitize_json(obj.tolist())
+    if hasattr(obj, "item"):
+        return _sanitize_json(obj.item())
+    return str(obj)
+
+_orig_json_dumps = json.dumps
+_orig_json_dump = json.dump
+
+def _safe_json_dumps(obj, *args, **kwargs):
+    kwargs.setdefault("default", str)
+    return _orig_json_dumps(_sanitize_json(obj), *args, **kwargs)
+
+def _safe_json_dump(obj, fp, *args, **kwargs):
+    kwargs.setdefault("default", str)
+    return _orig_json_dump(_sanitize_json(obj), fp, *args, **kwargs)
+
+json.dumps = _safe_json_dumps
+json.dump = _safe_json_dump
+
 def save_artifacts(trades_df=None, equity_df=None, metrics_dict=None):
     run_dir = os.environ.get("RUN_DIR", ".")
     import pandas as pd
@@ -42,19 +88,22 @@ def save_artifacts(trades_df=None, equity_df=None, metrics_dict=None):
         (pd.DataFrame(equity_df) if not isinstance(equity_df, pd.DataFrame) else equity_df).to_csv(os.path.join(run_dir, "equity.csv"), index=False)
     if metrics_dict is not None:
         with open(os.path.join(run_dir, "metrics.json"), "w") as f:
-            json.dump(metrics_dict, f, indent=2, default=str)
+            _orig_json_dump(_sanitize_json(metrics_dict), f, indent=2, default=str)
 '''
 
 def run_sandbox(code: str, timeout=120, rlimit_as_mb=2048, workdir=None) -> dict:
     violations = scrub(code)
     if violations:
         return {"status": "blocked", "violations": violations, "stdout": "", "stderr": ""}
-    workdir = Path(workdir or tempfile.mkdtemp())
-    code_file = workdir / "script.py"
+    workdir = Path(workdir or tempfile.mkdtemp()).resolve()
+    workdir.mkdir(parents=True, exist_ok=True)
+    code_file = (workdir / "script.py").resolve()
     full_code = HELPER_CODE + "\n" + code
     code_file.write_text(full_code)
     env = os.environ.copy()
     env["RUN_DIR"] = str(workdir)
+    project_root = str(Path(__file__).resolve().parent.parent.parent)
+    env["PYTHONPATH"] = project_root + os.pathsep + env.get("PYTHONPATH", "")
     def _set_limits():
         try:
             resource.setrlimit(resource.RLIMIT_AS, (rlimit_as_mb * 1024 * 1024, rlimit_as_mb * 1024 * 1024))

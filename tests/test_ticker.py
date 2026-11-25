@@ -1,0 +1,38 @@
+"""pytest tests for ticker normalization."""
+from src.trading.ticker import normalize
+
+
+class TestNormalize:
+    """Test NSE/BSE ticker normalization."""
+
+    def test_ns_already_normalized(self):
+        """Test that already NS-normalized tickers are returned as-is."""
+        assert normalize("RELIANCE.NS") == "RELIANCE.NS"
+        assert normalize("TCS.NS") == "TCS.NS"
+
+    def test_bo_already_normalized(self):
+        """Test that already BO-normalized tickers are returned as-is."""
+        assert normalize("INFY.BO") == "INFY.BO"
+        assert normalize("SBIN.BO") == "SBIN.BO"
+
+    def test_bare_symbol_ns(self):
+        """Test that bare symbols get .NS suffix."""
+        assert normalize("RELIANCE") == "RELIANCE.NS"
+        assert normalize("TCS") == "TCS.NS"
+        assert normalize("HDFC") == "HDFC.NS"
+
+    def test_bare_symbol_bo(self):
+        """Test that 6-digit numbers get .BO suffix (BSE format)."""
+        assert normalize("532540") == "532540.BO"  # Reliance BSE code
+        assert normalize("631312") == "631312.BO"
+
+    def test_empty_symbol(self):
+        """Test empty symbol handling."""
+        result = normalize("")
+        # Should return .NS by default
+        assert result.endswith(".NS")
+
+    def test_whitespace_handling(self):
+        """Test that whitespace is stripped."""
+        assert normalize("  RELIANCE  ") == "RELIANCE.NS"
+        assert normalize(".NS") == ".NS"  # Already has suffix

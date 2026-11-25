@@ -9,6 +9,11 @@ class ToolLifecycle:
         self._replay_cache: dict = {}
         self._lock = threading.Lock()
 
+    def reset(self):
+        with self._lock:
+            self._called_ok.clear()
+            self._replay_cache.clear()
+
     def execute_batch(self, tool_calls: list) -> list[dict]:
         """Execute a batch of tool calls. Readonly in parallel, mutating serial."""
         readonly = [tc for tc in tool_calls if self.catalog.get(tc["name"]) and self.catalog.get(tc["name"]).readonly]
@@ -51,8 +56,16 @@ class ToolLifecycle:
             result = tool.execute(**args)
         except Exception as e:
             return {"tool_call_id": tc.get("id"), "name": name, "content": f"Error: {e}", "error": True}
+        failed = isinstance(result, str) and result.startswith("Error")
+        if not failed and isinstance(result, str) and result.lstrip().startswith("{"):
+            try:
+                parsed = json.loads(result)
+                if isinstance(parsed, dict) and (parsed.get("status") in ("error", "blocked", "timeout") or "error" in parsed):
+                    failed = True
+            except Exception:
+                pass
         with self._lock:
-            if not (isinstance(result, str) and result.startswith("Error")):
+            if not failed:
                 self._called_ok.add(key)
                 if tool.readonly:
                     self._replay_cache[key] = result

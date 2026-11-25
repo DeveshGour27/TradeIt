@@ -3,7 +3,7 @@ import os, sys, json, threading
 from dotenv import load_dotenv
 load_dotenv()
 from pathlib import Path
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Depends
 from pydantic import BaseModel
 import uvicorn
 
@@ -12,16 +12,17 @@ from src.tools.market import MarketDataTool
 from src.tools.backtest import BacktestTool
 from src.tools.fileio import ReadFileTool, WriteFileTool, EditFileTool
 from src.tools.load_skill import LoadSkillTool
-from src.tools.paper_trade import PaperTradeTool
+from src.tools.paper_trade import PaperTradeTool, PaperAuditLogTool
 from src.tools.bash_tool import BashTool
 from src.tools.web_search import WebSearchTool
 from src.tools.web_reader import WebReaderTool
 from src.tools.fred_macro import FredMacroTool
 from src.tools.stock_fundamentals import StockFundamentalsTool
 from src.tools.swarm import SwarmTool
+from src.trading.paper_engine import PaperEngine
 from src.agent.tool_loading import prepare_catalog
 
-app = FastAPI(title="vibe-trading-free")
+app = FastAPI(title="TradeIt")
 
 # Global state
 _halted = False
@@ -41,7 +42,7 @@ def health():
     from src.providers.gateway import FreeTierGateway
     c = ToolCatalog()
     for t in [MarketDataTool(), BacktestTool(), ReadFileTool(), WriteFileTool(),
-              EditFileTool(), LoadSkillTool(), PaperTradeTool(), BashTool(),
+              EditFileTool(), LoadSkillTool(), PaperTradeTool(), PaperAuditLogTool(), BashTool(),
               WebSearchTool(), WebReaderTool(), FredMacroTool(), StockFundamentalsTool(),
               SwarmTool()]:
         c.register(t)
@@ -60,7 +61,7 @@ def chat(msg: ChatMsg):
     from src.tools.backtest import BacktestTool
     from src.tools.fileio import ReadFileTool, WriteFileTool, EditFileTool
     from src.tools.load_skill import LoadSkillTool
-    from src.tools.paper_trade import PaperTradeTool
+    from src.tools.paper_trade import PaperTradeTool, PaperAuditLogTool
     from src.tools.bash_tool import BashTool
     from src.tools.web_search import WebSearchTool
     from src.tools.web_reader import WebReaderTool
@@ -72,7 +73,7 @@ def chat(msg: ChatMsg):
     from src.providers.gateway import FreeTierGateway
     c = ToolCatalog()
     for t in [MarketDataTool(), BacktestTool(), ReadFileTool(), WriteFileTool(),
-              EditFileTool(), LoadSkillTool(), PaperTradeTool(), BashTool(),
+              EditFileTool(), LoadSkillTool(), PaperTradeTool(), PaperAuditLogTool(), BashTool(),
               WebSearchTool(), WebReaderTool(), FredMacroTool(), StockFundamentalsTool(),
               SwarmTool()]:
         c.register(t)
@@ -158,6 +159,12 @@ def swarm_result():
     if result_path and result_path.exists():
         return json.loads(result_path.read_text())
     return {"status": "not_ready"}
+
+@app.get("/audit-log")
+def audit_log(pe: PaperEngine = Depends(lambda: PaperEngine())):
+    import json
+    logs = pe.get_audit_log()
+    return {"audit_log": logs, "count": len(logs)}
 
 @app.get("/swarm/presets")
 def swarm_presets():

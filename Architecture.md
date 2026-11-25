@@ -9,7 +9,7 @@ shared by CLI, FastAPI REST API, and Swarm workers.
 ## 2. Directory Tree
 
 ```
-vibe-trading-free/
+TradeIt/
 ├── pyproject.toml
 ├── .env.example
 ├── .gitignore

@@ -13,8 +13,16 @@ class FeeBreakdown:
     slippage: float = 0.0
     total: float = 0.0
 
+def normalize_product(product: str | None) -> str:
+    p = (product or "DELIVERY").strip().upper()
+    if p in ("INTRADAY", "MIS"):
+        return "INTRADAY"
+    return "DELIVERY"
+
 def compute_fees(qty: int, price: float, side: str, product: str = "DELIVERY",
                 slippage_bps: int = 5, dp_charge: float = 15.93) -> FeeBreakdown:
+    product = normalize_product(product)
+    side = (side or "BUY").strip().upper()
     turnover = qty * price
     slippage = turnover * (slippage_bps / 10000.0)
     adj_price = price * (1 + slippage_bps/10000.0) if side == "BUY" else price * (1 - slippage_bps/10000.0)

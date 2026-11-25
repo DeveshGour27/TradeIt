@@ -1,8 +1,17 @@
-"""Deferred tool schema exposure — 5-7 core schemas + load_tools."""
+"""Deferred tool schema exposure — 5-7 core schemas always loaded + load_tools."""
 import json
 from src.tools.base import ToolCatalog, BaseTool
 
-CORE_TOOLS = ["load_tools", "read_file", "write_file", "bash", "market_data", "backtest"]
+# Core trading tools always loaded (fit inside Groq's 8k TPM budget)
+ALWAYS_LOADED = [
+    "market_data", "backtest", "paper_trade", "paper_audit_log", "stock_fundamentals"
+]
+
+# Secondary tools loaded on demand via load_tools
+DEFERRED = ["fred_macro", "web_search", "web_reader", "read_file", "write_file", "edit_file", "bash", "load_skill", "swarm"]
+
+CORE_TOOLS = ["load_tools", "market_data", "backtest", "paper_trade", "paper_audit_log", "stock_fundamentals"]
+
 
 class LoadToolsTool(BaseTool):
     name = "load_tools"
@@ -14,12 +23,15 @@ class LoadToolsTool(BaseTool):
     def execute(self, names=None, **kw):
         return json.dumps(self.catalog.load(names or []))
 
+
 def prepare_catalog(catalog: ToolCatalog) -> ToolCatalog:
     # register load_tools if not present
     if "load_tools" not in catalog.tool_names:
         catalog.register(LoadToolsTool(catalog))
     catalog.reset_exposure()
-    for n in CORE_TOOLS:
+    # ALWAYS load these core tools first (they fit in free-tier token budget)
+    for n in ALWAYS_LOADED:
         if n in catalog.tool_names:
             catalog._loaded.add(n)
+    # Secondary tools remain deferred (loaded only when load_tools is called)
     return catalog

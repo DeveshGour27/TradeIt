@@ -1,4 +1,4 @@
-# Vibe-Trading-Free — 100% Free-Tier Recreation
+# TradeIt — 100% Free-Tier Trading System
 
 A clean, standalone, zero-cost recreation of the core architecture from
 [HKUDS/Vibe-Trading](https://github.com/HKUDS/Vibe-Trading), built for
@@ -6,6 +6,12 @@ A clean, standalone, zero-cost recreation of the core architecture from
 engine and a free-tier LLM gateway (Groq / Mistral / OpenRouter).
 
 ## Features
+
+### Trading Strategies
+- **Mean Reversion** (RSI + Bollinger Bands)
+- **Momentum** (SMA Crossover + Volume)
+- **Breakout** (Donchian Channel + Volume)
+- **Bollinger Bands** (Mean Reversion + Volatility)
 
 - **Single ReAct Core (`AgentLoop`)** — one unified loop for CLI, FastAPI REST API, and Swarm workers.
 - **Deferred Tool Schema Exposure** — only 5–7 core tool schemas per turn + 80-char hints; `load_tools(names=[...])` pulls full schemas on demand.

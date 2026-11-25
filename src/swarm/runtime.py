@@ -1,282 +1,419 @@
-"""Swarm runtime: orchestrates role-scoped AgentLoop instances."""
-import json, threading, time, os
+"""Swarm runtime: orchestrates role-scoped AgentLoop instances with
+checkpointing, timeouts, and evidence handoff."""
+
+import json, re, time, threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List
 
 from src.agent.loop import AgentLoop
-from src.agent.tool_loading import prepare_catalog
 from src.core.state import RunStateStore
-from src.swarm.handoff import build_handoff, pm_prompt
-from src.tools.base import ToolCatalog, BaseTool
+from src.swarm.handoff import build_handoff
+from src.swarm.worker import (
+    build_scoped_catalog, WorkerResult, run_role,
+)
+from src.swarm.checkpoint import (
+    clear_stale_artifacts, persist_role_report,
+    resume_from_checkpoint, build_swarm_manifest
+)
+from src.providers.gateway import FreeTierGateway
+
+
+PRESETS_DIR = Path(__file__).parent / "presets"
+PRESETS_YAML = Path(__file__).parent / "presets.yaml"
+
+
+def _load_yaml_presets() -> Dict[str, Any]:
+    """Load preset configs from presets/ directory and legacy presets.yaml."""
+    import yaml
+    presets: Dict[str, Any] = {}
+
+    if PRESETS_DIR.exists():
+        for f in PRESETS_DIR.glob("*.yaml"):
+            with open(f, "r") as fh:
+                data = yaml.safe_load(fh)
+            name = f.stem
+            if isinstance(data, dict) and name in data:
+                data = data[name]
+            if name not in presets:
+                presets[name] = data
+
+    if PRESETS_YAML.exists():
+        data = yaml.safe_load(PRESETS_YAML.read_text())
+        if isinstance(data, dict) and "presets" in data:
+            data = data["presets"]
+        for name, pdata in data.items():
+            if name not in presets:
+                presets[name] = pdata
+            else:
+                presets[name].setdefault("description", pdata.get("description"))
+                presets[name].setdefault("max_iterations", pdata.get("max_iterations", 8))
+                presets[name].setdefault("max_concurrency", pdata.get("max_concurrency", 1))
+                presets[name].setdefault("inter_worker_cooldown", pdata.get("inter_worker_cooldown", 2))
+
+    return presets
+
+
+PRESETS: Dict[str, Any] = _load_yaml_presets()
 
 
 class RoleDef:
     """Definition of a single swarm role."""
-    def __init__(self, name: str, system_prompt: str, tools: List[str], readonly: bool = True):
+    def __init__(self, name: str, system_prompt: str, tools: List[str],
+                 readonly: bool = True, max_iterations: int = 8):
         self.name = name
         self.system_prompt = system_prompt
         self.tools = tools
         self.readonly = readonly
-
-
-PRESETS: Dict[str, List[RoleDef]] = {
-    "bull_bear_committee": [
-        RoleDef(name="bull", system_prompt="You are a bullish analyst for Indian markets (NSE/BSE). "
-              "Find reasons to buy. Use market_data, stock_fundamentals, backtest. All prices in INR.",
-              tools=["market_data", "stock_fundamentals", "backtest", "read_file", "load_skill"], readonly=True),
-        RoleDef(name="bear", system_prompt="You are a bearish analyst for Indian markets (NSE/BSE). "
-              "Find reasons to sell/avoid. Focus on valuation, debt, regulatory risks, drawdowns. All prices in INR.",
-              tools=["market_data", "stock_fundamentals", "backtest", "read_file", "load_skill"], readonly=True),
-        RoleDef(name="pm", system_prompt="You are the Portfolio Manager. Synthesize the bull and bear reports "
-              "into a final verdict with position sizing, risk assessment, and a clear buy/hold/sell recommendation. "
-              "Do NOT re-fetch data; use only the evidence handed to you. All prices in INR.",
-              tools=["read_file", "load_skill", "paper_trade"], readonly=False),
-    ],
-    "quant_research": [
-        RoleDef(name="quant", system_prompt="You are a quant researcher. Design and backtest strategies for Indian markets (NSE/BSE). "
-              "Use market_data, backtest, stock_fundamentals. Output metrics: total_return, sharpe_ratio, max_drawdown, num_trades, cagr. "
-              "All prices in INR.",
-              tools=["market_data", "backtest", "stock_fundamentals", "bash", "read_file", "write_file"], readonly=False),
-        RoleDef(name="risk", system_prompt="You are a risk analyst. Evaluate the quant strategy's drawdown, VaR, position limits, fee impact (STT, stamp, GST, DP, slippage), "
-              "and max drawdown kill-switch compliance. All prices in INR.",
-              tools=["market_data", "stock_fundamentals", "fred_macro", "read_file", "load_skill"], readonly=True),
-        RoleDef(name="pm", system_prompt="You are the PM. Synthesize the quant findings and risk assessment into a single recommendation. "
-              "State: recommendation (buy/hold/sell), position size in INR, expected return, key risks, and one-line rationale. "
-              "Do NOT re-fetch data; use only the evidence handed to you.",
-              tools=["read_file", "load_skill", "paper_trade"], readonly=False),
-    ],
-    "risk_audit": [
-        RoleDef(name="auditor", system_prompt="You are a risk auditor. Check a strategy/portfolio for: position limits respected, "
-              "max drawdown kill-switch compliance, Indian statutory fee accuracy (STT, stamp, GST, DP), mandate compliance, and slippage modeling. "
-              "All prices in INR.",
-              tools=["market_data", "paper_trade", "stock_fundamentals", "read_file", "load_skill"], readonly=True),
-        RoleDef(name="reporter", system_prompt="You are a risk report generator. Produce a structured risk audit report with: summary, key findings, recommendations, action items, and a go/no-go verdict. "
-              "Reference specific audit_log.json entries and metrics.json data. Do NOT re-fetch data.",
-              tools=["read_file", "write_file", "load_skill"], readonly=False),
-    ],
-}
+        self.max_iterations = max_iterations
 
 
 class SwarmRuntime:
-    """Orchestrates a swarm committee."""
+    """Orchestrates a swarm committee with checkpointing, per-worker timeouts,
+    and evidence handoff for free-tier quota protection."""
 
     def __init__(self, preset: str, target: str, market: str = "IN",
-                 max_iterations: int = 15, event_callback=None, cancel_event=None):
+                 max_iterations: int = 8, max_concurrency: int = 1,
+                 inter_worker_cooldown: float = 2.0,
+                 worker_timeout: float = 75.0,
+                 llm_timeout: float = 25.0,
+                 event_callback=None, cancel_event=None):
         self.preset = preset
         self.target = target
         self.market = market
         self.max_iterations = max_iterations
+        self.max_concurrency = max_concurrency
+        self.inter_worker_cooldown = inter_worker_cooldown
+        self.worker_timeout = worker_timeout
+        self.llm_timeout = llm_timeout
         self._emit = event_callback or (lambda t, d: None)
         self._cancel = cancel_event or threading.Event()
         self.role_loops: Dict[str, AgentLoop] = {}
         self.role_reports: Dict[str, str] = {}
         self.role_artifacts: Dict[str, Path] = {}
+        self.role_checkpoints: Dict[str, WorkerResult] = {}
         self.manifest: Dict[str, Any] = {}
+        self._lock = threading.Lock()
 
     def start(self) -> Dict[str, Any]:
-        preset_defs = PRESETS.get(self.preset, PRESETS["bull_bear_committee"])
+        preset_config = PRESETS.get(self.preset)
+        if not preset_config:
+            raise ValueError(f"Unknown swarm preset: {self.preset}")
+
+        preset_defs = self._build_role_defs(preset_config)
         store = RunStateStore()
         base_run_dir = store.create_run_dir()
+        clear_stale_artifacts(base_run_dir)
+
         self.manifest = {
             "preset": self.preset,
             "target": self.target,
             "market": self.market,
             "roles": [r.name for r in preset_defs],
-            "started": time.time(),
             "status": "running",
+            "started": time.time(),
         }
 
-        # Build catalogs per role
-        self.role_catalogs: Dict[str, ToolCatalog] = {}
-        for role_def in preset_defs:
-            cat = ToolCatalog()
-            from src.tools.market import MarketDataTool
-            from src.tools.stock_fundamentals import StockFundamentalsTool
-            from src.tools.backtest import BacktestTool
-            from src.tools.fileio import ReadFileTool, WriteFileTool
-            from src.tools.load_skill import LoadSkillTool
-            from src.tools.paper_trade import PaperTradeTool
-            for t in [MarketDataTool(), StockFundamentalsTool(), BacktestTool(),
-                      ReadFileTool(), WriteFileTool(), LoadSkillTool(), PaperTradeTool()]:
-                if t.name in role_def.tools:
-                    cat.register(t)
-            if "load_tools" not in cat.tool_names:
-                from src.agent.tool_loading import LoadToolsTool
-                cat.register(LoadToolsTool(cat))
-            cat = prepare_catalog(cat)
-            self.role_catalogs[role_def.name] = cat
+        completed, completed_states = resume_from_checkpoint(base_run_dir, [r.name for r in preset_defs])
+        if completed:
+            self._resume_from_checkpoints(preset_defs, completed_states, base_run_dir)
+        else:
+            self._execute_sequential(preset_defs, base_run_dir=base_run_dir)
 
-        # Determine gateway: use FreeTierGateway if available, else None (deterministic fallback)
-        try:
-            from src.providers.gateway import FreeTierGateway
-            gw = FreeTierGateway()
-            has_keys = any(p.api_key for p in gw.providers)
-            self._gateway = gw if has_keys else None
-        except Exception:
-            self._gateway = None
+        if not completed:
+            self._synthesize_pm(preset_defs, base_run_dir)
 
-        # Run roles sequentially
-        self._run_sequential(preset_defs, base_run_dir)
         self.manifest["status"] = "completed"
         self.manifest["completed"] = time.time()
+        build_swarm_manifest(base_run_dir, self.preset, self.target,
+                             self.market, [r.name for r in preset_defs],
+                             self.manifest.get("status", "completed"))
+
+        trace_entries = []
+        for role_def in preset_defs:
+            cp = self.role_checkpoints.get(role_def.name)
+            if cp and getattr(cp, "trace", None):
+                for entry in cp.trace:
+                    entry_copy = dict(entry)
+                    entry_copy["role"] = role_def.name
+                    trace_entries.append(entry_copy)
+        if trace_entries:
+            (base_run_dir / "trace.jsonl").write_text(
+                "\n".join(json.dumps(e, default=str) for e in trace_entries) + "\n"
+            )
+
         return self.export_result()
 
-    def _run_sequential(self, preset_defs: List[RoleDef], base_run_dir: Path):
-        for role_def in preset_defs:
+    def _build_role_defs(self, preset_config: Dict[str, Any]) -> List[RoleDef]:
+        roles_config = preset_config.get("roles", [])
+        preset_max_iter = preset_config.get("max_iterations", self.max_iterations)
+        role_defs = []
+        for rc in roles_config:
+            role_defs.append(RoleDef(
+                name=rc.get("name", "unnamed"),
+                system_prompt=rc.get("system_prompt") or rc.get("system", ""),
+                tools=rc.get("tools", []),
+                readonly=rc.get("readonly", True),
+                max_iterations=rc.get("max_iterations", preset_max_iter),
+            ))
+        return role_defs
+
+    def _execute_sequential(self, preset_defs: List[RoleDef], base_run_dir: Path) -> None:
+        worker_defs = preset_defs[:-1] if len(preset_defs) > 1 else preset_defs
+        total_roles = len(preset_defs)
+        cooldown = self.inter_worker_cooldown
+
+        for i, role_def in enumerate(worker_defs):
             if self._cancel.is_set():
                 self.manifest["status"] = "cancelled"
                 return
 
-            # Use gateway if available, else pass None (PM will use deterministic synthesis)
-            loop = AgentLoop(
-                catalog=self.role_catalogs[role_def.name],
-                gateway=self._gateway,
-                max_iterations=self.max_iterations,
-                event_callback=lambda et, ed: self._emit(f"{role_def.name}:{et}", ed),
-                cancel_event=self._cancel,
+            self._emit("worker_start", {"index": i + 1, "total": total_roles, "role": role_def.name})
+            t0 = time.monotonic()
+
+            target_msg = (
+                f"Target: {self.target}. Market: {self.market}. "
+                f"Role: {role_def.name}. Analyze this and produce a concise report."
             )
 
-            role_run_dir = Path(base_run_dir) / role_def.name
-            role_run_dir.mkdir(parents=True, exist_ok=True)
-            self.role_artifacts[role_def.name] = role_run_dir
+            result = run_role(
+                worker_id=role_def.name,
+                role_name=role_def.name,
+                system_prompt=role_def.system_prompt,
+                tool_names=role_def.tools,
+                target_msg=target_msg,
+                gateway=self._get_gateway(),
+                max_iterations=role_def.max_iterations,
+                event_callback=lambda et, ed, rn=role_def.name: self._emit(f"{rn}:{et}", ed),
+                cancel_event=self._cancel,
+                base_run_dir=base_run_dir,
+                worker_timeout=self.worker_timeout,
+            )
 
-            target_msg = f"Target: {self.target}. Market: {self.market}. Role: {role_def.name}. "
-            target_msg += "Analyze this and produce a concise report."
-            try:
-                res = loop.run(target_msg)
-                self.role_reports[role_def.name] = res.get("content", "")
-                # Save role report and trace
-                (role_run_dir / "answer.md").write_text(self.role_reports[role_def.name])
-                self._save_run_trace(role_run_dir, res)
+            elapsed = round(time.monotonic() - t0, 1)
+            self._emit("worker_done", {
+                "index": i + 1, "total": total_roles, "role": role_def.name,
+                "elapsed": elapsed, "timed_out": result.timed_out,
+            })
 
-                if role_def.name != "pm" and self.role_reports:
-                    handoff_text = build_handoff([
-                        {"role": r, "content": self.role_reports[r]}
-                        for r in self.role_reports if r != role_def.name
-                    ])
-                    self.manifest["handoff_so_far"] = handoff_text
-            except Exception as e:
-                self._emit("swarm_error", {"role": role_def.name, "error": str(e)})
-                self.manifest["status"] = "error"
-                self.manifest["error"] = str(e)
-                return
+            persist_role_report(
+                base_run_dir, role_def.name, result.content,
+                result.iterations, result.llm_usage, result.trace,
+            )
+            self.role_checkpoints[role_def.name] = result
+            self.role_reports[role_def.name] = result.content
+            self.role_artifacts[role_def.name] = base_run_dir / role_def.name
 
-        # PM role
-        self._run_pm(preset_defs, base_run_dir)
+            if i < len(worker_defs) - 1 and not self._cancel.is_set() and cooldown > 0:
+                self._emit("swarm_cooldown", {"cooldown": cooldown, "from": role_def.name})
+                self._cancel.wait(timeout=cooldown)
 
-    def _save_run_trace(self, role_run_dir: Path, res: dict):
-        """Save the run trace and LLM usage to the role's artifact dir."""
+    def _resume_from_checkpoints(self, preset_defs: List[RoleDef],
+                                  completed_states: Dict[str, Dict[str, Any]],
+                                  base_run_dir: Path) -> None:
+        self.manifest["status"] = "resumed"
+        self.manifest["resume"] = True
+
+        for role_def in preset_defs:
+            wn = role_def.name
+            if wn in completed_states:
+                cp = completed_states[wn]
+                self.role_reports[wn] = cp.get("content", "")
+                self.role_artifacts[wn] = base_run_dir / wn
+                self._emit("swarm_resumed", {"role": wn, "iterations": cp.get("iterations", 0)})
+
+        pm_name = preset_defs[-1].name if preset_defs else "pm"
+        if pm_name in completed_states:
+            pm_report = self.role_reports[pm_name]
+            self.manifest["pm_report"] = pm_report
+            rec = self._extract_verdict(pm_report)
+            self.manifest["verdict"] = rec
+            self.manifest["recommendation"] = rec
+        else:
+            self._synthesize_pm(preset_defs, base_run_dir)
+
+    def _extract_verdict(self, pm_report: str) -> str:
+        text = pm_report or ""
         try:
-            trace_data = res.get("trace", [])
-            usage = res.get("llm_usage", {})
-            if trace_data:
-                import json
-                (role_run_dir / "trace.json").write_text(json.dumps(trace_data, indent=2))
-            if usage:
-                (role_run_dir / "usage.json").write_text(json.dumps(usage, indent=2))
+            parsed = json.loads(text)
+            if isinstance(parsed, dict):
+                val = str(parsed.get("recommendation") or parsed.get("verdict") or "").strip().lower()
+                if val in ("buy", "sell", "hold"):
+                    return val
         except Exception:
             pass
+        m = re.search(
+            r'(?:["\']?(?:recommendation|verdict)["\']?\*{0,2}\s*[:=-]\s*\*{0,2}["\']?)(buy|sell|hold)\b',
+            text,
+            re.IGNORECASE,
+        )
+        if m:
+            return m.group(1).lower()
+        vr = text.lower()
+        if "buy" in vr and "sell" not in vr:
+            return "buy"
+        if "sell" in vr and "buy" not in vr:
+            return "sell"
+        return "hold"
 
-    def _run_pm(self, preset_defs: List[RoleDef], base_run_dir: Path):
-        from src.agent.tool_loading import prepare_catalog
-        pm_catalog = ToolCatalog()
-        from src.tools.market import MarketDataTool
-        from src.tools.stock_fundamentals import StockFundamentalsTool
-        from src.tools.backtest import BacktestTool
-        from src.tools.fileio import ReadFileTool, WriteFileTool
-        from src.tools.load_skill import LoadSkillTool
-        from src.tools.paper_trade import PaperTradeTool
-        for t in [MarketDataTool(), StockFundamentalsTool(), BacktestTool(),
-                  ReadFileTool(), WriteFileTool(), LoadSkillTool(), PaperTradeTool()]:
-            if t.name in preset_defs[-1].tools:
-                pm_catalog.register(t)
-        pm_catalog = prepare_catalog(pm_catalog)
+    def _synthesize_pm(self, preset_defs: List[RoleDef], base_run_dir: Path) -> None:
+        """Run final synthesis role with evidence handoff and worker timeout."""
+        total_roles = len(preset_defs)
+        pm_def = preset_defs[-1] if preset_defs else RoleDef("pm_synthesizer", "", [])
+        pm_idx = total_roles if total_roles > 0 else 1
 
-        loop = AgentLoop(
-            catalog=pm_catalog,
-            gateway=self._gateway,
-            max_iterations=self.max_iterations,
-            event_callback=lambda et, ed: self._emit("pm:"+et, ed),
-            cancel_event=self._cancel,
+        self._emit("worker_start", {"index": pm_idx, "total": total_roles or 1, "role": pm_def.name})
+        t0 = time.monotonic()
+
+        upstream_reports = {
+            role_def.name: self.role_reports[role_def.name]
+            for role_def in (preset_defs[:-1] if len(preset_defs) > 1 else preset_defs)
+            if role_def.name in self.role_reports
+        }
+        handoff_text = build_handoff([{"role": k, "content": v} for k, v in upstream_reports.items()])
+
+        pm_sys = (
+            (pm_def.system_prompt or "You are the Portfolio Manager. Synthesize the analyst reports into a final verdict.")
+            + "\nDo NOT re-fetch data; use only the evidence below. State: recommendation (buy/hold/sell), "
+            + "position size in INR, expected return %, key risks (1 line each), one-line rationale. All prices in INR.\n\n"
+            + "ANALYST REPORTS:\n" + handoff_text
         )
 
-        role_run_dir = Path(base_run_dir) / "pm"
-        role_run_dir.mkdir(parents=True, exist_ok=True)
-        self.role_artifacts["pm"] = role_run_dir
+        pm_catalog = build_scoped_catalog(pm_def.tools or ["read_file", "load_skill", "paper_trade"])
+        pm_cancel = threading.Event()
+        loop = AgentLoop(
+            catalog=pm_catalog,
+            gateway=self._get_gateway(),
+            max_iterations=min(pm_def.max_iterations, 2),
+            event_callback=lambda et, ed: self._emit(f"{pm_def.name}:{et}", ed),
+            cancel_event=pm_cancel,
+        )
 
-        all_reports = {}
-        for role_def in preset_defs[:-1]:
-            if role_def.name in self.role_reports:
-                all_reports[role_def.name] = self.role_reports[role_def.name]
+        pm_target = f"Target: {self.target}. Synthesize the analyst reports into a final verdict."
+        box: Dict[str, Any] = {}
 
-        handoff_text = build_handoff([{"role": k, "content": v} for k, v in all_reports.items()])
-        pm_sys = "You are the Portfolio Manager. Synthesize the following analyst reports into a final verdict. "
-        pm_sys += "Do NOT re-fetch data; use only the evidence below. "
-        pm_sys += "State: recommendation, position size in INR, expected return, key risks, one-line rationale.\n\n"
-        pm_sys += "ANALYST REPORTS:\n" + handoff_text
+        def _exec():
+            try:
+                box["res"] = loop.run(pm_target, system_prompt=pm_sys)
+            except Exception as exc:
+                box["exc"] = exc
 
+        th = threading.Thread(target=_exec, daemon=True)
+        th.start()
+        deadline = time.monotonic() + self.worker_timeout
+        timed_out = False
         try:
-            res = loop.run(pm_sys)
-            pm_report = res.get("content", "")
-        except Exception as e:
-            # If gateway fails, use deterministic PM synthesis
-            pm_report = self._deterministic_pm_synthesis(all_reports, preset_defs)
+            while th.is_alive():
+                if self._cancel.is_set():
+                    pm_cancel.set()
+                    break
+                rem = deadline - time.monotonic()
+                if rem <= 0:
+                    pm_cancel.set()
+                    timed_out = True
+                    break
+                th.join(timeout=min(0.2, rem))
+        except KeyboardInterrupt:
+            pm_cancel.set()
+            self._cancel.set()
+            raise
+        if th.is_alive():
+            th.join(timeout=1.0)
 
-        (role_run_dir / "answer.md").write_text(pm_report)
-
-        self.manifest["verdict"] = pm_report
-        vr = pm_report.lower()
-        if "buy" in vr and "sell" not in vr:
-            self.manifest["recommendation"] = "buy"
-        elif "sell" in vr and "buy" not in vr:
-            self.manifest["recommendation"] = "sell"
+        if timed_out or "exc" in box or not box.get("res", {}).get("content"):
+            pm_report = self._deterministic_pm_synthesis(upstream_reports, preset_defs)
         else:
-            self.manifest["recommendation"] = "hold"
+            pm_report = box["res"].get("content", "")
+
+        elapsed = round(time.monotonic() - t0, 1)
+        self._emit("worker_done", {
+            "index": pm_idx, "total": total_roles or 1, "role": pm_def.name,
+            "elapsed": elapsed, "timed_out": timed_out,
+        })
+
+        self.role_reports[pm_def.name] = pm_report
+        (base_run_dir / "answer.md").write_text(pm_report)
+
+        recommendation = self._extract_verdict(pm_report)
+        grounding_ok = False
+        grounding_result = {"verified": False, "reason": "not_checked", "mismatches": []}
+        try:
+            from src.core.grounding import grounding_check as gc_check
+            grounding_result = gc_check(pm_report, base_run_dir)
+            grounding_ok = grounding_result.get("verified", False)
+        except Exception as e:
+            grounding_ok = False
+            grounding_result = {"verified": False, "reason": str(e), "mismatches": []}
+
+        (base_run_dir / "grounding_report.json").write_text(json.dumps(grounding_result, indent=2))
+        if grounding_result.get("reason") != "no_artifacts" and not grounding_ok:
+            pm_report += "\n\n[UNVERIFIED: Some numeric claims could not be verified against artifacts]"
+
+        self.manifest["verdict"] = recommendation
         self.manifest["pm_report"] = pm_report
+        self.manifest["grounding_verified"] = grounding_ok
+        self.manifest["recommendation"] = recommendation
 
     def _deterministic_pm_synthesis(self, all_reports: dict, preset_defs: list) -> str:
-        """Fallback deterministic PM synthesis when LLM gateway is unavailable."""
-        lines = ["PM SYNTHESIS (deterministic fallback - no LLM gateway available)"]
-        lines.append("=" * 60)
+        lines = ["PM SYNTHESIS (deterministic fallback)", "=" * 60]
         for role_name, report in all_reports.items():
             lines.append(f"\n--- {role_name.upper()} REPORT ---")
-            # Extract key points from report (first few lines)
-            report_lines = (report or "").split("\n")[:5]
-            for rl in report_lines:
+            for rl in (report or "").split("\n")[:5]:
                 if rl.strip():
                     lines.append(rl.strip())
         lines.append("\n--- SYNTHESIS ---")
-        # Check for buy/sell signals
         all_text = " ".join(all_reports.values()).lower()
-        recommendation = "hold"
-        if "buy" in all_text and "sell" not in all_text:
-            recommendation = "buy"
+        recommendation = self._extract_verdict(all_text)
+        if recommendation == "buy":
             lines.append("VERDICT: BUY — Bullish sentiment dominates across all roles.")
-        elif "sell" in all_text and "buy" not in all_text:
-            recommendation = "sell"
+        elif recommendation == "sell":
             lines.append("VERDICT: SELL — Bearish sentiment dominates across all roles.")
         else:
             lines.append("VERDICT: HOLD — Mixed signals; further research recommended.")
         lines.append(f"RECOMMENDATION: {recommendation.upper()}")
-        lines.append("\n".join([rl for rl in lines if rl]))
         return "\n".join(lines)
+
+    def _get_gateway(self) -> Any:
+        try:
+            gw = FreeTierGateway(request_timeout=self.llm_timeout)
+            has_keys = any(p.api_key for p in gw.providers)
+            return gw if has_keys else None
+        except Exception:
+            return None
 
     def export_result(self) -> Dict[str, Any]:
         return {
             "preset": self.preset,
             "target": self.target,
             "market": self.market,
-            "roles": {name: {"report": self.role_reports.get(name, ""),
-                             "artifacts_dir": str(self.role_artifacts.get(name, ""))}
-                     for name in self.manifest.get("roles", [])},
-            "verdict": self.manifest.get("verdict", ""),
+            "roles": {
+                name: {
+                    "report": self.role_reports.get(name, ""),
+                    "checkpoint": (
+                        str(self.role_checkpoints[name].content[:100] + "...")
+                        if name in self.role_checkpoints and self.role_checkpoints[name].content
+                        else ""
+                    ),
+                    "artifacts_dir": str(self.role_artifacts.get(name, "")),
+                }
+                for name in self.manifest.get("roles", [])
+            },
+            "verdict": self.manifest.get("verdict"),
             "recommendation": self.manifest.get("recommendation"),
             "pm_report": self.manifest.get("pm_report"),
+            "grounding_verified": self.manifest.get("grounding_verified"),
             "manifest": self.manifest,
         }
 
 
 def run_swarm(preset: str, target: str, market: str = "IN",
-              max_iterations: int = 15, event_callback=None, cancel_event=None):
-    runtime = SwarmRuntime(preset, target, market, max_iterations, event_callback, cancel_event)
+              max_iterations: int = 8, max_concurrency: int = 1,
+              inter_worker_cooldown: float = 2.0,
+              worker_timeout: float = 75.0, llm_timeout: float = 25.0,
+              event_callback=None, cancel_event=None):
+    runtime = SwarmRuntime(
+        preset, target, market, max_iterations, max_concurrency,
+        inter_worker_cooldown, worker_timeout=worker_timeout,
+        llm_timeout=llm_timeout, event_callback=event_callback,
+        cancel_event=cancel_event,
+    )
     return runtime.start()

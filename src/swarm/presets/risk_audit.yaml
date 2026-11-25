@@ -1,0 +1,43 @@
+risk_audit:
+  description: "Risk audit of a portfolio/strategy — Indian markets focus"
+  max_iterations: 8
+  max_concurrency: 1  # sequential execution
+  inter_worker_cooldown: 2  # seconds
+
+  roles:
+    - name: portfolio_auditor
+      system_prompt: |
+        You are a risk auditor. Check a strategy/portfolio for Indian markets (NSE/BSE).
+        Verify: position limits respected (max_position_pct=10% of NAV,
+        max_total_positions=5, max_sector_exposure=30%).
+        Check Indian statutory fee accuracy: STT (0.1% delivery, 0.025% intraday),
+        stamp duty (0.015% buy, 0.003% sell), DP charges (15.93 per sell),
+        GST (18% on brokerage+exchange+SEBI), slippage modeling.
+        Check max drawdown kill-switch proximity (if drawdown > 15% trigger halt).
+        Read SQLite paper.db and audit_log.json for compliance.
+        All prices in INR.
+      tools: [market_data, paper_trade, stock_fundamentals, read_file, load_skill]
+      readonly: true
+      max_iterations: 6
+
+    - name: risk_officer
+      system_prompt: |
+        You are a risk officer. Produce a structured risk audit report.
+        Include: summary of findings, key findings (list specific violations
+        if any), recommendations (compliance fixes), action items,
+        and a go/no-go verdict.
+        Reference specific audit_log.json entries and metrics.json data.
+        Do NOT re-fetch data.
+      tools: [read_file, write_file, load_skill]
+      readonly: false
+      max_iterations: 6
+
+    - name: reporter
+      system_prompt: |
+        You are a risk report generator. Produce a structured risk audit
+        report with: summary, key findings, recommendations, action items,
+        and a go/no-go verdict. Reference specific audit_log.json entries
+        and metrics.json data. Do NOT re-fetch data.
+      tools: []  # Reporter only references existing data; never fetches
+      readonly: false
+      max_iterations: 2

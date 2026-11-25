@@ -1,5 +1,5 @@
 """Swarm tool: runs a preset committee of analyst roles."""
-import json
+import json, threading
 from typing import Any, Dict, List
 from src.tools.base import BaseTool, ToolCatalog
 from src.swarm.runtime import run_swarm, PRESETS, RoleDef, SwarmRuntime
