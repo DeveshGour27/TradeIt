@@ -2,7 +2,8 @@
 import yfinance as yf
 import pandas as pd
 
-import os, json
+import os
+import json
 def save_artifacts(trades_df=None, equity_df=None, metrics_dict=None):
     run_dir = os.environ.get('RUN_DIR', '.')
     import pandas as pd

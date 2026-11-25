@@ -1,5 +1,6 @@
 """Unified OpenAI-compatible LLM gateway with 429/413 failover + MockGateway backup."""
-import warnings, threading
+import warnings
+import threading
 from typing import Any, Dict, List
 from openai import OpenAI
 from .routing import load_providers, pick_provider
@@ -52,7 +53,12 @@ def _normalize_usage(usage: Any, content: str = "") -> Dict[str, int]:
     return {"total_tokens": est, "prompt_tokens": 5, "completion_tokens": len(content or "") // 4}
 
 
-def make_response(content: str = "", model: str = "free-tier", usage: Any = None, tool_calls: List[Any] = None) -> _AttrDict:
+def make_response(
+    content: str = "",
+    model: str = "free-tier",
+    usage: Any = None,
+    tool_calls: List[Any] | None = None,
+) -> _AttrDict:
     tcs = [_normalize_tool_call(tc) for tc in (tool_calls or [])]
     msg = _AttrDict(content=content or "", tool_calls=tcs)
     choice = _AttrDict(message=msg, index=0, finish_reason="tool_calls" if tcs else "stop")

@@ -1,5 +1,7 @@
 """Scoped AgentLoop per swarm worker role."""
-import json, time, threading
+import json
+import time
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 

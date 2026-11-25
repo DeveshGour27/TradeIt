@@ -1,5 +1,7 @@
 """Tool execution: parallel readonly, serial mutating, dedup, replay cache."""
-import json, threading, concurrent.futures
+import json
+import threading
+import concurrent.futures
 from src.tools.base import ToolCatalog
 
 class ToolLifecycle:
@@ -16,9 +18,9 @@ class ToolLifecycle:
 
     def execute_batch(self, tool_calls: list) -> list[dict]:
         """Execute a batch of tool calls. Readonly in parallel, mutating serial."""
-        readonly = [tc for tc in tool_calls if self.catalog.get(tc["name"]) and self.catalog.get(tc["name"]).readonly]
-        mutating = [tc for tc in tool_calls if not (self.catalog.get(tc["name"]) and self.catalog.get(tc["name"]).readonly)]
-        results = [None] * len(tool_calls)
+        readonly = [tc for tc in tool_calls if (tool := self.catalog.get(tc["name"])) is not None and tool.readonly]
+        mutating = [tc for tc in tool_calls if (tool := self.catalog.get(tc["name"])) is None or not tool.readonly]
+        results: list[dict] = [{} for _ in tool_calls]
         # parallel readonly
         if readonly:
             with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:

@@ -1,5 +1,7 @@
 """Run state persistence: run dirs, req.json, state.json, trace.jsonl, manifest."""
-import json, uuid, hashlib
+import json
+import uuid
+import hashlib
 from pathlib import Path
 from datetime import datetime
 

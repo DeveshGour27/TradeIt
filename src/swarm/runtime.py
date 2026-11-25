@@ -1,7 +1,10 @@
 """Swarm runtime: orchestrates role-scoped AgentLoop instances with
 checkpointing, timeouts, and evidence handoff."""
 
-import json, re, time, threading
+import json
+import re
+import time
+import threading
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -342,7 +345,7 @@ class SwarmRuntime:
 
         recommendation = self._extract_verdict(pm_report)
         grounding_ok = False
-        grounding_result = {"verified": False, "reason": "not_checked", "mismatches": []}
+        grounding_result: dict[str, Any] = {"verified": False, "reason": "not_checked", "mismatches": []}
         try:
             from src.core.grounding import grounding_check as gc_check
             grounding_result = gc_check(pm_report, base_run_dir)

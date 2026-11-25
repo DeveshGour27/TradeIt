@@ -4,7 +4,8 @@ Allows a swarm to resume from the last completed checkpoint instead
 of re-running finished workers. Critical for free-tier quota protection
 and fault tolerance.
 """
-import json, time
+import json
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
@@ -75,9 +76,6 @@ def build_swarm_manifest(run_dir: Path, preset: str, target: str,
     Contains: preset, target, market, role list, verdict, pm_report,
     and timestamps for audit/reproducibility.
     """
-    import json
-    from src.core.state import RunStateStore
-
     # Try to get PM report and verdict from base answer.md first
     pm_report = ""
     verdict = "hold"

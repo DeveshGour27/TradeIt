@@ -1,5 +1,6 @@
 """SQLite-backed paper trading engine for NSE/BSE (INR)."""
-import sqlite3, json
+import sqlite3
+import json
 from pathlib import Path
 from datetime import datetime
 from .ticker import normalize

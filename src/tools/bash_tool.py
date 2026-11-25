@@ -1,5 +1,8 @@
 """Bash tool (restricted)."""
-import json, os, subprocess, sys
+import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 from src.tools.base import BaseTool
 

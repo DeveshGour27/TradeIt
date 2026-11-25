@@ -1,5 +1,8 @@
 """Offline regression tests for backtest sandbox, market_data period, and swarm runtime."""
-import json, tempfile, threading, time
+import json
+import tempfile
+import threading
+import time
 from pathlib import Path
 import pandas as pd
 import numpy as np
@@ -237,4 +240,3 @@ def test_swarm_checkpoints_and_all_three_presets(monkeypatch, tmp_path):
         assert len(dones) == len(res["roles"])
         assert res["verdict"] in ("buy", "hold", "sell")
         assert res["grounding_verified"] is False  # fail-closed when no artifacts exist
-

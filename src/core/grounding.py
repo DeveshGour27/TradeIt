@@ -4,7 +4,8 @@ Pre-trade risk checks (position limits, drawdown kill switch) MUST live in
 paper_engine.py and execute BEFORE an order is written to SQLite.  This file
 only verifies the agent's final report against saved artifacts.
 """
-import json, re
+import json
+import re
 from pathlib import Path
 
 
@@ -34,7 +35,6 @@ def load_artifacts(run_dir: Path) -> dict:
 
 def _extract_numbers(text: str) -> list[float]:
     """Extract all numeric values from text as floats."""
-    import re
     return [float(n) for n in re.findall(r'-?\d+\.?\d*(?:e[+-]?\d+)?', text)]
 
 
@@ -50,7 +50,6 @@ def verify_report(report: str, artifacts: dict) -> dict:
         return {"verified": True, "reason": "no numeric claims", "matched": 0, "total": 0,
                 "mismatches": []}
 
-    mismatches = []
     matched = 0
 
     # 1. Check reported NAV matches metrics total_nav + positions P&L
@@ -67,7 +66,6 @@ def verify_report(report: str, artifacts: dict) -> dict:
     if positions and reported_navs:
         for rn in reported_navs[:3]:  # first few NAV claims
             for pos in (positions or [])[:3]:
-                pos_sym = pos.get("symbol", "")
                 pos_qty = pos.get("qty", 0)
                 pos_avg = pos.get("avg_price", 0)
                 if pos_qty and pos_avg:

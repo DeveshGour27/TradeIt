@@ -1,5 +1,6 @@
 """Swarm tool: runs a preset committee of analyst roles."""
-import json, threading
+import json
+import threading
 from src.tools.base import BaseTool
 from src.swarm.runtime import run_swarm
 
@@ -20,7 +21,9 @@ class SwarmTool(BaseTool):
     }
     readonly = False
 
-    def execute(self, preset: str, target: str, market: str = "IN", max_iterations: int = 15, **kwargs) -> str:
+    def execute(
+        self, preset: str = "", target: str = "", market: str = "IN", max_iterations: int = 15, **kwargs
+    ) -> str:
         cancel_event = threading.Event()
         result = run_swarm(preset, target, market, max_iterations, event_callback=None, cancel_event=cancel_event)
         # Convert result to JSON string for the agent
