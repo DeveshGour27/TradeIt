@@ -11,19 +11,18 @@ class PaperEngine:
     max_drawdown_pct = 15.0  # class-level default
     max_position_pct = 10.0   # max % of NAV per position
     max_total_positions = 5   # max concurrent positions
-    # sector exposure tracked with 30-day TTL cache in SQLite
+    max_sector_pct = 30.0     # max % of NAV per sector
 
     def __init__(self, db_path=DB_PATH):
         self.db_path = Path(db_path)  # normalize to Path
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(str(self.db_path))
         self.conn.row_factory = sqlite3.Row
-        # Initialize schema tables if they don't exist
         self._init_tables()
         self._ensure_account()
         row = self.conn.execute("SELECT capital FROM account WHERE id=1").fetchone()
         self.peak_nav = float(row["capital"]) if row and row["capital"] else 1000000.0
-        self._sector_cache_ttl = 0  # seconds; 0 = cache disabled until first fetch
+        self._sector_cache_ttl = 30 * 24 * 3600
         self._sector_cache = {}     # symbol -> (sector, expiry_ts)
 
     def _init_tables(self):
@@ -33,6 +32,23 @@ class PaperEngine:
             self.conn.execute("""CREATE TABLE IF NOT EXISTS positions (symbol TEXT, qty REAL, avg_price REAL, product TEXT)""")
             self.conn.execute("""CREATE TABLE IF NOT EXISTS trades (symbol TEXT, side TEXT, qty REAL, price REAL, product TEXT, fees TEXT, ts TEXT)""")
             self.conn.execute("""CREATE TABLE IF NOT EXISTS audit (event TEXT, detail TEXT, ts TEXT)""")
+            self.conn.execute("""CREATE TABLE IF NOT EXISTS controls (key TEXT PRIMARY KEY, value TEXT)""")
+
+    def is_halted(self) -> bool:
+        row = self.conn.execute("SELECT value FROM controls WHERE key='halted'").fetchone()
+        return bool(row and row["value"] == "1")
+
+    def halt(self) -> None:
+        with self.conn:
+            self.conn.execute("INSERT OR REPLACE INTO controls (key, value) VALUES ('halted', '1')")
+            self.conn.execute("INSERT INTO audit (event, detail, ts) VALUES (?,?,?)",
+                              ("HALT", json.dumps({"halted": True}), datetime.now().isoformat()))
+
+    def resume(self) -> None:
+        with self.conn:
+            self.conn.execute("INSERT OR REPLACE INTO controls (key, value) VALUES ('halted', '0')")
+            self.conn.execute("INSERT INTO audit (event, detail, ts) VALUES (?,?,?)",
+                              ("RESUME", json.dumps({"halted": False}), datetime.now().isoformat()))
 
     def _ensure_account(self):
         if self.conn.execute("SELECT COUNT(*) FROM account").fetchone()[0] == 0:
@@ -68,7 +84,8 @@ class PaperEngine:
         if total_nav > self.peak_nav:
             self.peak_nav = total_nav
         drawdown_pct = max(0.0, (self.peak_nav - total_nav) / self.peak_nav * 100) if self.peak_nav else 0.0
-        kill = drawdown_pct >= self.max_drawdown_pct
+        halted = self.is_halted()
+        kill = halted or (drawdown_pct >= self.max_drawdown_pct)
         return {
             "cash": round(cash, 2),
             "positions_value": round(positions_value, 2),
@@ -78,6 +95,7 @@ class PaperEngine:
             "positions": positions,
             "drawdown_pct": round(drawdown_pct, 2),
             "kill_switch": kill,
+            "halted": halted,
         }
 
     def get_portfolio(self, prices: dict | None = None):
@@ -86,49 +104,51 @@ class PaperEngine:
 
     def _get_sector(self, symbol: str) -> str:
         """Get sector for symbol with 30-day TTL cache."""
-        now = __import__('time').time()
-        # Check cache
-        if symbol in self._sector_cache:
-            sector, expiry = self._sector_cache[symbol]
+        import time as _time
+        tkr = normalize(symbol)
+        now = _time.time()
+        if tkr in self._sector_cache:
+            sector, expiry = self._sector_cache[tkr]
             if now < expiry:
                 return sector
-        # Fetch from yfinance
         try:
-            tkr = normalize(symbol)
-            # Strip .NS/.BO for yfinance.info lookup
-            tkr_base = tkr.rsplit('.', 1)[0]
-            info = yf.Ticker(tkr_base).info
-            sector = info.get('sector', 'Unknown')
+            import yfinance as yf
+            info = yf.Ticker(tkr).info or {}
+            sector = info.get("sector") or "Unknown"
         except Exception:
-            sector = 'Unknown'
-        # Cache with 30-day TTL
-        self._sector_cache[symbol] = (sector, now + 30 * 24 * 3600)
+            sector = "Unknown"
+        self._sector_cache[tkr] = (sector, now + self._sector_cache_ttl)
         return sector
 
     def place_order(self, symbol, side, qty, price, product="DELIVERY", slippage_bps=5, dp_charge=15.93):
-        # KILL SWITCH: check drawdown before accepting order
-        nav = self.get_nav({})
-        if nav.get("kill_switch"):
-            return {"status": "rejected", "reason": f"kill switch triggered: drawdown {nav.get('drawdown_pct',0):.1f}% >= {self.max_drawdown_pct}%"}
-        
-        # POSITION LIMIT CHECKS
-        # Check max total positions
+        symbol = normalize(symbol)
+        side = side.upper()
+        if self.is_halted():
+            return {"status": "rejected", "reason": "trading halted via /halt kill switch"}
+        nav_data = self.get_nav({})
+        if nav_data.get("kill_switch"):
+            return {"status": "rejected", "reason": f"kill switch triggered: drawdown {nav_data.get('drawdown_pct',0):.1f}% >= {self.max_drawdown_pct}%"}
+
         positions = self.get_positions()
         if len(positions) >= self.max_total_positions and side == "BUY":
-            # Check if adding this position exceeds limit or replaces existing
             existing_symbols = [p["symbol"] for p in positions]
             if symbol not in existing_symbols:
                 return {"status": "rejected", "reason": f"max {self.max_total_positions} positions exceeded"}
-        
-        # Check max position % of NAV
-        nav_data = self.get_nav({})
+
         total_nav = nav_data.get("total_nav", 1000000.0)
         position_value = qty * price
-        if position_value > total_nav * (self.max_position_pct / 100):
+        if side == "BUY" and position_value > total_nav * (self.max_position_pct / 100):
             return {"status": "rejected", "reason": f"position value {position_value:.2f} exceeds {self.max_position_pct}% of NAV ({total_nav:.2f})"}
-        
-        symbol = normalize(symbol)
-        side = side.upper()
+
+        if side == "BUY":
+            target_sector = self._get_sector(symbol)
+            if target_sector != "Unknown":
+                sector_val = position_value + sum(
+                    p["qty"] * p["avg_price"] for p in positions if self._get_sector(p["symbol"]) == target_sector
+                )
+                if sector_val > total_nav * (self.max_sector_pct / 100):
+                    return {"status": "rejected", "reason": f"sector '{target_sector}' exposure {sector_val:.2f} exceeds {self.max_sector_pct}% of NAV ({total_nav:.2f})"}
+
         explicit_intraday = str(product or "").strip().upper() in ("INTRADAY", "MIS")
         product = normalize_product(product)
         if side == "SELL" and not explicit_intraday:

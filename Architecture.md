@@ -10,11 +10,15 @@ shared by CLI, FastAPI REST API, and Swarm workers.
 
 ```
 TradeIt/
+├── .github/
+│   └── workflows/ci.yml    # GitHub Actions CI
 ├── pyproject.toml
 ├── .env.example
 ├── .gitignore
+├── LICENSE
 ├── README.md
 ├── Architecture.md
+├── workflow.md             # end-to-end workflow guide
 ├── providers.yaml          # free-tier LLM routing config
 ├── src/
 │   ├── __init__.py
@@ -35,11 +39,17 @@ TradeIt/
 │   │   ├── __init__.py
 │   │   ├── registry.py     # ToolCatalog + canonical-key dedup
 │   │   ├── base.py         # BaseTool + readonly/mutating classification
-│   │   ├── market.py       # yfinance (NSE/BSE) + FRED + cached reads
+│   │   ├── bash_tool.py    # restricted shell command tool
+│   │   ├── market.py       # yfinance (NSE/BSE) + cached reads
 │   │   ├── backtest.py     # sandbox runner + pandas backtest engine
 │   │   ├── fileio.py       # read_file, write_file, edit_file
+│   │   ├── fred_macro.py   # FRED macro series reader
 │   │   ├── load_skill.py   # SKILL.md loader
-│   │   └── paper_trade.py  # paper trading tool wrapper
+│   │   ├── paper_trade.py  # paper trading + audit log tool wrappers
+│   │   ├── stock_fundamentals.py
+│   │   ├── swarm.py        # swarm preset runner tool
+│   │   ├── web_reader.py   # web page reader
+│   │   └── web_search.py   # DuckDuckGo search tool
 │   ├── core/
 │   │   ├── __init__.py
 │   │   ├── sandbox.py      # AST-scrubbed subprocess (RLIMIT_AS, timeout)
@@ -55,11 +65,17 @@ TradeIt/
 │   │   └── sqlite_store.py # sessions, strategies, paper ledger
 │   └── swarm/
 │       ├── __init__.py
-│       ├── presets.yaml    # bull_bear_committee, quant_research, risk_audit
-│       └── handoff.py      # evidence_handoff for PM synthesis
-├── skills/                 # 5-10 starter SKILL.md files
-├── runs/                   # auto-created: runs/<timestamp>/
-└── data/                   # SQLite DBs + disk cache (TTL)
+│       ├── checkpoint.py   # worker checkpoint persistence
+│       ├── handoff.py      # evidence_handoff for PM synthesis
+│       ├── presets.yaml    # legacy preset metadata fallback
+│       ├── presets/        # per-preset YAML definitions
+│       ├── runtime.py      # swarm orchestration
+│       └── worker.py       # scoped role execution
+├── strategies/             # mean_reversion, momentum, breakout, bollinger_bands
+├── skills/                 # 5 starter SKILL.md files
+├── tests/                  # offline pytest suite
+├── runs/                   # auto-created: runs/<timestamp>/ (gitignored)
+└── data/                   # SQLite DBs + disk cache (gitignored)
 ```
 
 ## 3. Core Architecture Patterns
@@ -165,10 +181,10 @@ Both DELIVERY (CNC) and INTRADAY (MIS):
 
 ## 6. Phased Delivery
 
-- **Phase 1:** Scaffold, LLM gateway with 429 failover, ContextMeter, AgentLoop with deferred loading. ← CURRENT
-- **Phase 2:** Free market data tools, AST-scrubbed sandbox, backtest tool, grounding verifier.
-- **Phase 3:** 5-layer compaction, persistence (trace, manifest), paper-trading engine.
-- **Phase 4:** Swarm layer (3 presets), CLI/FastAPI entry points.
+- **Phase 1:** Scaffold, LLM gateway with 429 failover, ContextMeter, AgentLoop with deferred loading. ✓
+- **Phase 2:** Free market data tools, AST-scrubbed sandbox, backtest tool, grounding verifier. ✓
+- **Phase 3:** 5-layer compaction, persistence (trace, manifest), paper-trading engine. ✓
+- **Phase 4:** Swarm layer (3 presets), CLI/FastAPI entry points, CI workflow. ✓
 
 ## 7. Technology Stack
 

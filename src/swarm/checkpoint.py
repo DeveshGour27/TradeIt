@@ -4,9 +4,9 @@ Allows a swarm to resume from the last completed checkpoint instead
 of re-running finished workers. Critical for free-tier quota protection
 and fault tolerance.
 """
-import json, time, shutil
+import json, time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Tuple
 
 from src.swarm.worker import save_checkpoint, load_checkpoint
 

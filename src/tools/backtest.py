@@ -3,14 +3,13 @@ import json
 from src.tools.base import BaseTool
 from src.core.sandbox import run_sandbox, scrub
 from src.core.state import RunStateStore
-from pathlib import Path
 
 class BacktestTool(BaseTool):
     name = "backtest"
     description = (
         "Run a Python backtest script in an AST-scrubbed sandbox. "
         "Preloaded helper: save_artifacts(trades_df=..., equity_df=..., metrics_dict=...). "
-        "Allowed imports: yfinance, pandas, numpy, json, csv, math, datetime, statistics, typing, strategies. "
+        "Allowed imports: yfinance, pandas, numpy, json, csv, math, datetime, statistics, typing, strategies, indian_fees. "
         "Do NOT import os/sys or call open()."
     )
     parameters = {"type": "object", "properties": {"code": {"type": "string"}, "timeout": {"type": "integer"}}, "required": ["code"]}

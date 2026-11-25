@@ -1,5 +1,4 @@
 """pytest tests for Indian statutory fee model (2026)."""
-import pytest
 from src.trading.indian_fees import compute_fees, FeeBreakdown
 
 

@@ -1,5 +1,5 @@
 """Free-tier LLM routing config loader + 429 failover helpers."""
-import os, yaml, time
+import os, yaml
 from pathlib import Path
 from dataclasses import dataclass
 
@@ -15,7 +15,10 @@ class ProviderCfg:
     priority: int
 
 def load_providers(path: str = "providers.yaml") -> list[ProviderCfg]:
-    raw = yaml.safe_load(Path(path).read_text())
+    p = Path(path)
+    if not p.exists():
+        p = Path(__file__).resolve().parent.parent.parent / path
+    raw = yaml.safe_load(p.read_text())
     out = []
     for name, cfg in raw["providers"].items():
         out.append(ProviderCfg(

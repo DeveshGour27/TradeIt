@@ -2,6 +2,7 @@
 name = "TradeIt"
 version = "0.1.0"
 description = "100% free-tier recreation of Vibe-Trading core architecture (India NSE/BSE)"
+readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
 dependencies = [
@@ -19,9 +20,31 @@ dependencies = [
     "ddgs>=9.0",
 ]
 
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+    "mypy>=1.10",
+]
+
 [project.scripts]
-vibe-free = "src.cli:main"
+vibe-free = "src.main:cli_entry"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["src*"]
+include = ["src*", "strategies*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F"]
+ignore = ["E402", "E501", "E701", "E702"]
+
+[tool.mypy]
+python_version = "3.11"
+ignore_missing_imports = true

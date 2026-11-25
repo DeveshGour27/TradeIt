@@ -1,20 +1,26 @@
 """AST-scrubbed sandbox subprocess runner with safe artifact helper."""
-import ast, subprocess, sys, resource, tempfile, os, json
+import ast, subprocess, sys, resource, tempfile, os
 from pathlib import Path
 
-SAFE_IMPORTS = {"yfinance", "pandas", "numpy", "json", "csv", "math", "datetime", "statistics", "typing", "strategies"}
+SAFE_IMPORTS = {
+    "yfinance", "pandas", "numpy", "json", "csv", "math",
+    "datetime", "statistics", "typing", "strategies", "indian_fees",
+}
+SAFE_MODULE_PATHS = {"src.trading.indian_fees", "src.trading.ticker"}
 BLOCKED_CALLS = {"eval", "exec", "compile", "open", "__import__", "getattr", "setattr", "input"}
 
 class ASTScrubber(ast.NodeVisitor):
     def __init__(self):
         self.violations = []
+    def _is_safe_module(self, mod: str) -> bool:
+        return mod in SAFE_MODULE_PATHS or mod.split(".")[0] in SAFE_IMPORTS
     def visit_Import(self, node):
         for a in node.names:
-            if a.name.split(".")[0] not in SAFE_IMPORTS:
+            if not self._is_safe_module(a.name):
                 self.violations.append(f"blocked import: {a.name}")
         self.generic_visit(node)
     def visit_ImportFrom(self, node):
-        if node.module and node.module.split(".")[0] not in SAFE_IMPORTS:
+        if node.module and not self._is_safe_module(node.module):
             self.violations.append(f"blocked import: {node.module}")
         self.generic_visit(node)
     def visit_Call(self, node):
@@ -102,8 +108,9 @@ def run_sandbox(code: str, timeout=120, rlimit_as_mb=2048, workdir=None) -> dict
     code_file.write_text(full_code)
     env = os.environ.copy()
     env["RUN_DIR"] = str(workdir)
-    project_root = str(Path(__file__).resolve().parent.parent.parent)
-    env["PYTHONPATH"] = project_root + os.pathsep + env.get("PYTHONPATH", "")
+    project_root = Path(__file__).resolve().parent.parent.parent
+    trading_dir = project_root / "src" / "trading"
+    env["PYTHONPATH"] = os.pathsep.join([str(project_root), str(trading_dir), env.get("PYTHONPATH", "")]).rstrip(os.pathsep)
     def _set_limits():
         try:
             resource.setrlimit(resource.RLIMIT_AS, (rlimit_as_mb * 1024 * 1024, rlimit_as_mb * 1024 * 1024))

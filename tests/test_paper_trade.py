@@ -1,5 +1,5 @@
 """pytest tests for paper trading engine."""
-import json, os, sqlite3, tempfile
+import json, sqlite3, tempfile
 from pathlib import Path
 from src.trading.paper_engine import PaperEngine
 
@@ -155,3 +155,46 @@ class TestPaperEngine:
         assert "gst" in latest["fees"]
         assert "dp_charge" in latest["fees"]
         assert latest["fees"]["dp_charge"] == 15.93
+
+    def test_position_limits_sector_exposure_and_halt_kill_switch(self):
+        """Verify max_position_pct, max_total_positions, sector cap, and halt/resume."""
+        import time as _t
+        engine = self._get_temp_engine()
+
+        # 1. max_position_pct (10% of 1M = 100k)
+        over_pos = engine.place_order("RELIANCE", "BUY", 50, 2500.0)  # 125k > 100k
+        assert over_pos["status"] == "rejected"
+        assert "exceeds 10.0% of NAV" in over_pos["reason"]
+
+        # 2. Cached sector exposure limit (30% of NAV)
+        future = _t.time() + 3600
+        for sym in ("TCS.NS", "INFY.NS", "WIPRO.NS", "HCLTECH.NS"):
+            engine._sector_cache[sym] = ("Technology", future)
+        for sym, px in (("TCS", 1000.0), ("INFY", 1000.0), ("WIPRO", 1000.0)):
+            r = engine.place_order(sym, "BUY", 95, px)  # 95k each = 285k (28.5%)
+            assert r["status"] == "filled", r
+        sec_rej = engine.place_order("HCLTECH", "BUY", 20, 1000.0)  # +20k -> 305k > 30%
+        assert sec_rej["status"] == "rejected"
+        assert "sector 'Technology'" in sec_rej["reason"]
+
+        # 3. max_total_positions (5)
+        engine._sector_cache["RELIANCE.NS"] = ("Energy", future)
+        engine._sector_cache["HDFCBANK.NS"] = ("Financial Services", future)
+        engine._sector_cache["ITC.NS"] = ("Consumer Defensive", future)
+        assert engine.place_order("RELIANCE", "BUY", 10, 2500.0)["status"] == "filled"
+        assert engine.place_order("HDFCBANK", "BUY", 10, 1500.0)["status"] == "filled"
+        max_pos_rej = engine.place_order("ITC", "BUY", 10, 400.0)
+        assert max_pos_rej["status"] == "rejected"
+        assert "max 5 positions" in max_pos_rej["reason"]
+
+        # 4. /halt kill switch & /resume
+        engine.halt()
+        assert engine.get_portfolio()["kill_switch"] is True
+        halted_res = engine.place_order("TCS", "SELL", 10, 1000.0)
+        assert halted_res["status"] == "rejected"
+        assert "halted" in halted_res["reason"]
+
+        engine.resume()
+        assert engine.get_portfolio()["kill_switch"] is False
+        resumed_res = engine.place_order("TCS", "SELL", 10, 1000.0)
+        assert resumed_res["status"] == "filled"

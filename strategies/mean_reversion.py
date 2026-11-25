@@ -1,7 +1,6 @@
 """Mean Reversion strategy using RSI and Bollinger Bands."""
 import yfinance as yf
 import pandas as pd
-import numpy as np
 
 import os, json
 def save_artifacts(trades_df=None, equity_df=None, metrics_dict=None):

@@ -119,7 +119,7 @@ class SwarmRuntime:
         else:
             self._execute_sequential(preset_defs, base_run_dir=base_run_dir)
 
-        if not completed:
+        if not completed and not self._cancel.is_set():
             self._synthesize_pm(preset_defs, base_run_dir)
 
         self.manifest["status"] = "completed"
@@ -278,7 +278,8 @@ class SwarmRuntime:
             + "ANALYST REPORTS:\n" + handoff_text
         )
 
-        pm_catalog = build_scoped_catalog(pm_def.tools or ["read_file", "load_skill", "paper_trade"])
+        pm_tools = pm_def.tools if pm_def.tools is not None else ["read_file", "load_skill", "paper_trade"]
+        pm_catalog = build_scoped_catalog(pm_tools)
         pm_cancel = threading.Event()
         loop = AgentLoop(
             catalog=pm_catalog,
@@ -332,6 +333,12 @@ class SwarmRuntime:
 
         self.role_reports[pm_def.name] = pm_report
         (base_run_dir / "answer.md").write_text(pm_report)
+        persist_role_report(
+            base_run_dir, pm_def.name, pm_report,
+            box.get("res", {}).get("iterations", 1),
+            box.get("res", {}).get("llm_usage", {"total_tokens": 0, "prompt_tokens": 0, "completion_tokens": 0}),
+            box.get("res", {}).get("trace", []),
+        )
 
         recommendation = self._extract_verdict(pm_report)
         grounding_ok = False

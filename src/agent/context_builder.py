@@ -1,5 +1,4 @@
 """Context builder: system prompt + skills + catalog."""
-from src.agent.tool_loading import prepare_catalog
 
 def build_system_prompt(catalog, skills_text=""):
     return ("You are a trading research assistant for Indian markets (NSE/BSE). "

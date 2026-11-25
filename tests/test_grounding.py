@@ -1,5 +1,5 @@
 """pytest tests for fail-closed grounding verification."""
-import json, tempfile, os
+import json, tempfile
 from pathlib import Path
 from src.core.grounding import load_artifacts, verify_report, grounding_check
 

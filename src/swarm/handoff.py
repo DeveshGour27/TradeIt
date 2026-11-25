@@ -1,5 +1,4 @@
 """Evidence handoff: PM synthesizes without re-fetching."""
-import json
 
 def build_handoff(reports: list[dict]) -> str:
     parts = []

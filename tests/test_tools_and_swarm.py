@@ -136,3 +136,105 @@ def test_run_role_stops_promptly_on_cancel():
     elapsed = time.monotonic() - t0
     assert elapsed < 2.0
     assert res.timed_out is False
+
+
+def test_ast_scrubber_allows_indian_fees_and_blocks_unsafe():
+    from src.core.sandbox import scrub
+    safe_code = """
+import yfinance, pandas, numpy, json, math, datetime, statistics
+from indian_fees import compute_fees
+from src.trading.indian_fees import FeeBreakdown
+from strategies.momentum import run_backtest
+"""
+    assert scrub(safe_code) == []
+
+    unsafe_code = """
+import os, subprocess
+from src.trading.paper_engine import PaperEngine
+open("secret.txt", "w")
+eval("1+1")
+"""
+    violations = scrub(unsafe_code)
+    assert any("os" in v for v in violations)
+    assert any("subprocess" in v for v in violations)
+    assert any("paper_engine" in v for v in violations)
+    assert any("open" in v for v in violations)
+    assert any("eval" in v for v in violations)
+
+
+def test_backtest_with_indian_fees_writes_all_artifacts():
+    code = """
+import pandas as pd
+from indian_fees import compute_fees
+fb_buy = compute_fees(10, 3800.0, "BUY", "DELIVERY")
+fb_sell = compute_fees(10, 4000.0, "SELL", "DELIVERY")
+trades = [
+    {"side": "BUY", "price": 3800.0, "fees": fb_buy.total},
+    {"side": "SELL", "price": 4000.0, "fees": fb_sell.total},
+]
+equity = [{"day": 1, "equity": 100000.0}, {"day": 2, "equity": 102000.0 - fb_buy.total - fb_sell.total}]
+metrics = {"symbol": "TCS.NS", "net_pnl": round(2000.0 - fb_buy.total - fb_sell.total, 2)}
+save_artifacts(trades_df=trades, equity_df=equity, metrics_dict=metrics)
+"""
+    res = json.loads(BacktestTool().execute(code=code, timeout=30))
+    assert res["status"] == "ok", res
+    for art in ("trades.csv", "equity.csv", "metrics.json"):
+        assert art in res["artifacts"]
+
+
+def test_sqlite_store_and_context_compaction():
+    from src.memory.sqlite_store import SQLiteStore
+    from src.agent.loop import AgentLoop, MockGateway
+    from src.tools.base import ToolCatalog
+
+    db_path = Path(tempfile.mkdtemp()) / "vibe_test.db"
+    store = SQLiteStore(db_path=db_path)
+    store.create_session("s1", "Audit")
+    store.add_message("s1", "user", "hello")
+    store.save_strategy("st1", "sma", "code", {"sharpe": 1.2})
+    assert len(store.get_messages("s1")) == 1
+
+    loop = AgentLoop(ToolCatalog(), MockGateway(), max_iterations=4)
+    msgs = [{"role": "system", "content": "sys"}]
+    for i in range(8):
+        msgs.append({"role": "tool", "tool_call_id": f"c{i}", "content": "x" * 350})
+    msgs.append({"role": "assistant", "content": "y" * 1500})
+    loop._compact(msgs)
+    assert "[pruned]" in msgs[1]["content"]
+    assert "[collapsed]" in msgs[-1]["content"]
+
+
+def test_swarm_checkpoints_and_all_three_presets(monkeypatch, tmp_path):
+    from src.swarm.checkpoint import (
+        persist_role_report, resume_from_checkpoint,
+        clear_stale_artifacts, build_swarm_manifest,
+    )
+    from src.swarm import runtime as rt_mod
+    from src.agent.loop import MockGateway
+
+    cp_dir = tmp_path / "cp"
+    cp_dir.mkdir()
+    persist_role_report(cp_dir, "bull", "BUY RELIANCE", 2, {"total_tokens": 50}, [])
+    persist_role_report(cp_dir, "bear", "SELL risk noted", 2, {"total_tokens": 50}, [])
+    ok, states = resume_from_checkpoint(cp_dir, ["bull", "bear"])
+    assert ok is True and "bull" in states and "bear" in states
+    build_swarm_manifest(cp_dir, "bull_bear_committee", "RELIANCE.NS", "IN", ["bull", "bear"])
+    assert (cp_dir / "swarm_manifest.json").exists()
+    clear_stale_artifacts(cp_dir)
+    assert not (cp_dir / "bull_checkpoint.json").exists()
+
+    monkeypatch.setattr(rt_mod.SwarmRuntime, "_get_gateway", lambda self: MockGateway())
+    for preset in ("bull_bear_committee", "quant_research", "risk_audit"):
+        events = []
+        res = rt_mod.SwarmRuntime(
+            preset, "RELIANCE.NS", max_iterations=2,
+            inter_worker_cooldown=0.0, worker_timeout=15.0,
+            event_callback=lambda et, ed: events.append((et, ed)),
+        ).start()
+        starts = [ed for et, ed in events if et == "worker_start"]
+        dones = [ed for et, ed in events if et == "worker_done"]
+        assert len(starts) == len(res["roles"])
+        assert len(dones) == len(res["roles"])
+        assert res["verdict"] in ("buy", "hold", "sell")
+        assert res["grounding_verified"] is False  # fail-closed when no artifacts exist
+

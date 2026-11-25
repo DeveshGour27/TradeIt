@@ -146,13 +146,17 @@ def main():
                 console.print(f"[red]Export error: {e}[/]")
             continue
         if cmd == "/halt":
+            from src.trading.paper_engine import PaperEngine
             loop.cancel()
-            console.print("[yellow]AgentLoop halt requested.[/]")
+            PaperEngine().halt()
+            console.print("[yellow]AgentLoop & paper trading halted. Use /resume to continue.[/]")
             continue
         if cmd == "/resume":
+            from src.trading.paper_engine import PaperEngine
+            PaperEngine().resume()
             loop._cancel.clear()
             loop = AgentLoop(catalog, gw, max_iterations=8, event_callback=_agent_progress)
-            console.print("[green]AgentLoop resumed.[/]")
+            console.print("[green]AgentLoop & paper trading resumed.[/]")
             continue
         if cmd == "/swarm" or cmd.startswith("/swarm "):
             parts = cmd.split(None, 2)

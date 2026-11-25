@@ -36,3 +36,8 @@ class TestNormalize:
         """Test that whitespace is stripped."""
         assert normalize("  RELIANCE  ") == "RELIANCE.NS"
         assert normalize(".NS") == ".NS"  # Already has suffix
+
+    def test_indices_preserved(self):
+        """Index tickers starting with ^ must be preserved without .NS suffix."""
+        assert normalize("^NSEI") == "^NSEI"
+        assert normalize(" ^bsesn ") == "^BSESN"

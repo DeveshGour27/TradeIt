@@ -1,7 +1,6 @@
 """Momentum strategy using SMA crossover and volume confirmation."""
 import yfinance as yf
 import pandas as pd
-import numpy as np
 
 import os, json
 def save_artifacts(trades_df=None, equity_df=None, metrics_dict=None):

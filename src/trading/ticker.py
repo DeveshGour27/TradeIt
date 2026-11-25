@@ -1,7 +1,7 @@
 """NSE/BSE ticker normalization for yfinance."""
 def normalize(symbol: str) -> str:
     s = symbol.strip().upper()
-    if s.endswith(".NS") or s.endswith(".BO"):
+    if s.startswith("^") or s.endswith(".NS") or s.endswith(".BO"):
         return s
     # BSE 6-digit numeric codes
     if s.isdigit() and len(s) == 6:

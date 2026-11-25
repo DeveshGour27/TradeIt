@@ -1,10 +1,35 @@
+# Byte-compiled / caches
 __pycache__/
-*.pyc
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Packaging / build artifacts
+*.egg-info/
+build/
+dist/
+
+# Environments & secrets
 .env
+.env.*
+!.env.example
+.venv/
+venv/
+
+# Runtime data, logs, and local DBs
 data/
 runs/
 *.db
 *.sqlite
 *.sqlite3
-.venv/
-venv/
+*.log
+
+# Coverage
+.coverage
+htmlcov/
+
+# OS / Editor junk
+.DS_Store
+Thumbs.db
