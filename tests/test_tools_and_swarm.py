@@ -213,7 +213,14 @@ def test_swarm_checkpoints_and_all_three_presets(monkeypatch, tmp_path):
         clear_stale_artifacts, build_swarm_manifest,
     )
     from src.swarm import runtime as rt_mod
+    from src.agent import loop as loop_mod
     from src.agent.loop import MockGateway
+    from src.core.state import RunStateStore
+
+    swarm_runs = tmp_path / "swarm_runs"
+    orig_store = RunStateStore
+    monkeypatch.setattr(rt_mod, "RunStateStore", lambda: orig_store(runs_dir=str(swarm_runs)))
+    monkeypatch.setattr(loop_mod, "RunStateStore", lambda: orig_store(runs_dir=str(swarm_runs)))
 
     cp_dir = tmp_path / "cp"
     cp_dir.mkdir()

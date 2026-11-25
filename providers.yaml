@@ -37,7 +37,6 @@ providers:
     api_key_env: OPENROUTER_API_KEY
     models:
       - openrouter/free
-      - google/gemini-1.5-flash:free
     tpm_limit: 100000
     rpm_limit: 500
     stream_options: {include_usage: true}

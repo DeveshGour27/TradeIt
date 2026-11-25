@@ -11,9 +11,7 @@ from typing import Any, Dict, List
 from src.agent.loop import AgentLoop
 from src.core.state import RunStateStore
 from src.swarm.handoff import build_handoff
-from src.swarm.worker import (
-    build_scoped_catalog, WorkerResult, run_role,
-)
+from src.swarm.worker import WorkerResult, run_role
 from src.swarm.checkpoint import (
     clear_stale_artifacts, persist_role_report,
     resume_from_checkpoint, build_swarm_manifest
@@ -77,7 +75,7 @@ class SwarmRuntime:
     def __init__(self, preset: str, target: str, market: str = "IN",
                  max_iterations: int = 8, max_concurrency: int = 1,
                  inter_worker_cooldown: float = 2.0,
-                 worker_timeout: float = 75.0,
+                 worker_timeout: float = 90.0,
                  llm_timeout: float = 25.0,
                  event_callback=None, cancel_event=None):
         self.preset = preset
@@ -276,18 +274,19 @@ class SwarmRuntime:
 
         pm_sys = (
             (pm_def.system_prompt or "You are the Portfolio Manager. Synthesize the analyst reports into a final verdict.")
-            + "\nDo NOT re-fetch data; use only the evidence below. State: recommendation (buy/hold/sell), "
-            + "position size in INR, expected return %, key risks (1 line each), one-line rationale. All prices in INR.\n\n"
+            + "\nDo NOT re-fetch data; use ONLY exact numbers from the analyst evidence below (never invent unseen debt/revenue numbers). "
+            + "For position sizing, use PaperEngine portfolio rules (₹1,000,000 capital, max 10% = ₹100,000 per stock). "
+            + "State: recommendation (buy/hold/sell), position size in INR, expected return %, key risks (1 line each), one-line rationale. All prices in INR.\n\n"
             + "ANALYST REPORTS:\n" + handoff_text
         )
 
-        pm_tools = pm_def.tools if pm_def.tools is not None else ["read_file", "load_skill", "paper_trade"]
-        pm_catalog = build_scoped_catalog(pm_tools)
+        from src.tools.base import ToolCatalog
+        pm_catalog = ToolCatalog()
         pm_cancel = threading.Event()
         loop = AgentLoop(
             catalog=pm_catalog,
             gateway=self._get_gateway(),
-            max_iterations=min(pm_def.max_iterations, 2),
+            max_iterations=1,
             event_callback=lambda et, ed: self._emit(f"{pm_def.name}:{et}", ed),
             cancel_event=pm_cancel,
         )
@@ -326,7 +325,12 @@ class SwarmRuntime:
         if timed_out or "exc" in box or not box.get("res", {}).get("content"):
             pm_report = self._deterministic_pm_synthesis(upstream_reports, preset_defs)
         else:
-            pm_report = box["res"].get("content", "")
+            pm_res = box["res"]
+            pm_report = pm_res.get("content", "")
+            trace_models = [e.get("model") for e in (pm_res.get("trace") or []) if isinstance(e, dict) and e.get("model")]
+            if upstream_reports and trace_models and all(m in ("mock", "deterministic") for m in trace_models):
+                # Prefer synthesizing gathered analyst reports over generic 1-line Mock fallback
+                pm_report = self._deterministic_pm_synthesis(upstream_reports, preset_defs)
 
         elapsed = round(time.monotonic() - t0, 1)
         self._emit("worker_done", {
@@ -347,7 +351,22 @@ class SwarmRuntime:
         grounding_ok = False
         grounding_result: Dict[str, Any] = {"verified": False, "reason": "not_checked", "mismatches": []}
         try:
-            from src.core.grounding import grounding_check as gc_check
+            from src.core.grounding import grounding_check as gc_check, merge_artifact_dirs
+            worker_run_dirs: List[Path | None] = [
+                getattr(cp, "run_dir", None) for cp in self.role_checkpoints.values()
+            ]
+            pm_loop_dir = box.get("res", {}).get("run_dir")
+            if pm_loop_dir:
+                worker_run_dirs.append(Path(pm_loop_dir))
+            merge_artifact_dirs(worker_run_dirs, base_run_dir)
+            if (base_run_dir / "artifacts" / "metrics.json").exists():
+                m_path = base_run_dir / "artifacts" / "metrics.json"
+                m_obj = json.loads(m_path.read_text())
+                m_obj.setdefault("portfolio_capital_inr", 1000000.0)
+                m_obj.setdefault("max_position_inr", 100000.0)
+                m_obj.setdefault("max_position_pct", 10.0)
+                m_obj.setdefault("max_drawdown_pct", 15.0)
+                m_path.write_text(json.dumps(m_obj, indent=2, default=str))
             grounding_result = gc_check(pm_report, base_run_dir)
             grounding_ok = bool(grounding_result.get("verified", False))
         except Exception as e:
@@ -418,7 +437,7 @@ class SwarmRuntime:
 def run_swarm(preset: str, target: str, market: str = "IN",
               max_iterations: int = 8, max_concurrency: int = 1,
               inter_worker_cooldown: float = 2.0,
-              worker_timeout: float = 75.0, llm_timeout: float = 25.0,
+              worker_timeout: float = 90.0, llm_timeout: float = 25.0,
               event_callback=None, cancel_event=None):
     runtime = SwarmRuntime(
         preset, target, market, max_iterations, max_concurrency,

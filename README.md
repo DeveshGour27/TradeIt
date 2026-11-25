@@ -34,9 +34,9 @@ pip install -e ".[dev]"
 cp .env.example .env
 # Optional: set GROQ_API_KEY, MISTRAL_API_KEY, or OPENROUTER_API_KEY (falls back to MockGateway when unset)
 
-vibe-free              # interactive CLI
+tradeit              # interactive CLI
 # or
-vibe-free serve        # FastAPI server on :8000
+tradeit serve        # FastAPI server on :8000
 ```
 
 ## Testing & Quality Checks

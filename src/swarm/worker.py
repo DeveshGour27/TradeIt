@@ -21,6 +21,7 @@ class WorkerResult:
         self.success: bool = False
         self.timed_out: bool = False
         self.error: Optional[str] = None
+        self.run_dir: Optional[Path] = None
 
 
 def build_scoped_catalog(tool_names: List[str], extra_tools: Optional[List[BaseTool]] = None) -> ToolCatalog:
@@ -74,7 +75,7 @@ def run_role(worker_id: str, role_name: str, system_prompt: str,
              gateway, max_iterations: int = 8,
              event_callback=None, cancel_event=None,
              base_run_dir: Optional[Path] = None,
-             worker_timeout: float = 75.0) -> WorkerResult:
+             worker_timeout: float = 90.0) -> WorkerResult:
     """Run a single AgentLoop role with a per-worker timeout."""
     from src.core.state import RunStateStore
     from src.core.grounding import grounding_check
@@ -129,9 +130,18 @@ def run_role(worker_id: str, role_name: str, system_prompt: str,
 
     if result.timed_out:
         result.error = f"Worker {role_name} timed out after {worker_timeout:.0f}s"
-        result.content = f"[{role_name}] Timed out after {worker_timeout:.0f}s before completing."
         result.trace = loop.get_trace()
+        result.iterations = getattr(loop, "_run_iteration", 0) or len([e for e in result.trace if e.get("msg_type") == "start"])
         result.llm_usage = loop.get_usage()
+        result.run_dir = getattr(loop, "_run_dir", None)
+        art_summary = ""
+        if result.run_dir and (result.run_dir / "artifacts" / "metrics.json").exists():
+            try:
+                m_txt = (result.run_dir / "artifacts" / "metrics.json").read_text()[:600]
+                art_summary = f"\n\n**Partial tool metrics gathered before timeout:**\n`{m_txt}`"
+            except Exception:
+                pass
+        result.content = f"[{role_name}] Timed out after {worker_timeout:.0f}s before completing.{art_summary}"
     elif "exc" in box:
         result.error = str(box["exc"])
         result.content = f"Worker {role_name} failed with exception: {box['exc']}"
@@ -142,6 +152,8 @@ def run_role(worker_id: str, role_name: str, system_prompt: str,
         result.llm_usage = res.get("llm_usage", {"total_tokens": 0, "prompt_tokens": 0, "completion_tokens": 0})
         result.trace = res.get("trace", [])
         result.success = res.get("status") == "success"
+        if res.get("run_dir"):
+            result.run_dir = Path(res["run_dir"])
         if res.get("error"):
             result.error = res.get("error")
 
@@ -149,6 +161,10 @@ def run_role(worker_id: str, role_name: str, system_prompt: str,
     (worker_dir / "trace.jsonl").write_text("\n".join(json.dumps(e, default=str) for e in result.trace))
     if result.llm_usage:
         (worker_dir / "usage.json").write_text(json.dumps(result.llm_usage, indent=2))
+
+    from src.core.grounding import merge_artifact_dirs
+    if result.run_dir is not None:
+        merge_artifact_dirs([result.run_dir], worker_dir)
 
     try:
         ground = grounding_check(result.content, worker_dir)

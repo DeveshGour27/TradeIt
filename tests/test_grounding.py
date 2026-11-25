@@ -64,3 +64,16 @@ class TestGrounding:
         
         result = grounding_check(report, Path(td))
         assert "verified" in result
+
+    def test_verify_report_handles_indian_commas_and_ignores_dates(self):
+        td = tempfile.mkdtemp()
+        art_path = Path(td) / "artifacts"
+        art_path.mkdir()
+        (art_path / "metrics.json").write_text(json.dumps({
+            "last_close": 1373.9,
+            "fund_marketCap_lakh_cr": 18.59,
+        }))
+        report = "As of 2026-11-25 15:30, RELIANCE.NS closed at ₹1,373.90 (Market Cap ₹18.59 Lakh Cr)."
+        res = grounding_check(report, Path(td))
+        assert res["verified"] is True
+        assert res["matched"] == 2

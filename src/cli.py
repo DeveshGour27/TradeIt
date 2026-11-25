@@ -84,8 +84,16 @@ def main():
         if cmd == "/history":
             runs = []
             for p in sorted(Path("runs").glob("*"), reverse=True)[:10]:
+                if not p.is_dir():
+                    continue
                 try:
-                    ms = json.loads((p / "state.json").read_text()) if (p / "state.json").exists() else {"status": "unknown"}
+                    if (p / "state.json").exists():
+                        ms = json.loads((p / "state.json").read_text())
+                    elif (p / "swarm_manifest.json").exists():
+                        sm = json.loads((p / "swarm_manifest.json").read_text())
+                        ms = {"status": sm.get("status", "completed"), "reason": f"swarm:{sm.get('preset', '')}"}
+                    else:
+                        ms = {"status": "unknown"}
                     runs.append({"run_id": p.name, **ms})
                 except Exception as e:
                     runs.append({"run_id": p.name, "status": "error", "reason": str(e)})
@@ -94,18 +102,23 @@ def main():
                 console.print(f"  {r.get('run_id')}: {r.get('status')} — {r.get('reason', '')}")
             continue
         if cmd == "/artifacts":
-            runs = sorted(Path("runs").glob("*"), reverse=True)[:5]
+            runs = [p for p in sorted(Path("runs").glob("*"), reverse=True) if p.is_dir()][:5]
             for p in runs:
                 art = p / "artifacts"
                 items = [f.name for f in art.iterdir()] if art.exists() else []
-                console.print(f"[bold]{p.name}[/]: {', '.join(items)}")
+                root_items = [f.name for f in p.iterdir() if f.is_file() and f.suffix in (".json", ".csv", ".md")]
+                all_items = sorted(set(items + root_items))
+                console.print(f"[bold]{p.name}[/]: {', '.join(all_items) or 'none'}")
             continue
         if cmd == "/portfolio":
             from src.trading.paper_engine import PaperEngine
             pe = PaperEngine()
-            pos = pe.get_positions()
-            nav = pe.get_nav({})
-            cash = pe.get_cash()
+            try:
+                pos = pe.get_positions()
+                nav = pe.get_nav({})
+                cash = pe.get_cash()
+            finally:
+                pe.conn.close()
             console.print(f"[bold]Portfolio ({len(pos)} positions, NAV ₹{nav['total_nav']:,.0f})[/]")
             for p in pos:
                 console.print(f"  {p['symbol']}: {p['qty']} @ ₹{p['avg_price']:,.2f} (product: {p['product']})")
@@ -119,7 +132,10 @@ def main():
         if cmd == "/check-position":
             from src.trading.paper_engine import PaperEngine
             pe = PaperEngine()
-            pos = pe.get_positions()
+            try:
+                pos = pe.get_positions()
+            finally:
+                pe.conn.close()
             if not pos:
                 console.print("[dim]No open positions.[/]")
                 continue
@@ -131,7 +147,10 @@ def main():
         if cmd == "/audit-log":
             from src.trading.paper_engine import PaperEngine
             pe = PaperEngine()
-            logs = pe.get_audit_log()
+            try:
+                logs = pe.get_audit_log()
+            finally:
+                pe.conn.close()
             console.print(f"[bold]Audit Log ({len(logs)} entries):[/]")
             for entry in logs[:20]:
                 try:
@@ -150,12 +169,20 @@ def main():
         if cmd == "/halt":
             from src.trading.paper_engine import PaperEngine
             loop.cancel()
-            PaperEngine().halt()
+            pe = PaperEngine()
+            try:
+                pe.halt()
+            finally:
+                pe.conn.close()
             console.print("[yellow]AgentLoop & paper trading halted. Use /resume to continue.[/]")
             continue
         if cmd == "/resume":
             from src.trading.paper_engine import PaperEngine
-            PaperEngine().resume()
+            pe = PaperEngine()
+            try:
+                pe.resume()
+            finally:
+                pe.conn.close()
             loop._cancel.clear()
             loop = AgentLoop(catalog, gw, max_iterations=8, event_callback=_agent_progress)
             console.print("[green]AgentLoop & paper trading resumed.[/]")

@@ -51,6 +51,28 @@ class PaperEngine:
             self.conn.execute("INSERT INTO audit (event, detail, ts) VALUES (?,?,?)",
                               ("RESUME", json.dumps({"halted": False}), datetime.now().isoformat()))
 
+    def reset_all(self, initial_capital: float = 1000000.0) -> dict[str, int | float]:
+        """Reset SQLite portfolio, positions, trades, audit log, and controls back to fresh capital."""
+        pos_count = int(self.conn.execute("SELECT COUNT(*) FROM positions").fetchone()[0])
+        trade_count = int(self.conn.execute("SELECT COUNT(*) FROM trades").fetchone()[0])
+        audit_count = int(self.conn.execute("SELECT COUNT(*) FROM audit").fetchone()[0])
+        with self.conn:
+            self.conn.execute("DELETE FROM positions")
+            self.conn.execute("DELETE FROM trades")
+            self.conn.execute("DELETE FROM audit")
+            self.conn.execute("DELETE FROM controls")
+            self.conn.execute("DELETE FROM account")
+            self.conn.execute("INSERT INTO account (id, capital, cash) VALUES (1, ?, ?)",
+                              (float(initial_capital), float(initial_capital)))
+        self.peak_nav = float(initial_capital)
+        self._sector_cache.clear()
+        return {
+            "cleared_positions": pos_count,
+            "cleared_trades": trade_count,
+            "cleared_audit_entries": audit_count,
+            "restored_capital": float(initial_capital),
+        }
+
     def _ensure_account(self):
         if self.conn.execute("SELECT COUNT(*) FROM account").fetchone()[0] == 0:
             self.conn.execute("INSERT INTO account (capital, cash) VALUES (?,?)", (1000000.0, 1000000.0))

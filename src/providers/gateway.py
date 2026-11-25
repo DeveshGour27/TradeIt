@@ -80,7 +80,12 @@ class FreeTierGateway:
         self._mock = MockGateway()
 
     def _client(self, p, timeout: float | None = None):
-        return OpenAI(base_url=p.base_url, api_key=p.api_key or "", timeout=timeout or self.request_timeout)
+        return OpenAI(
+            base_url=p.base_url,
+            api_key=p.api_key or "",
+            timeout=timeout or self.request_timeout,
+            max_retries=0,
+        )
 
     def _ordered_providers(self, ctx_tokens: int) -> list:
         ordered = []
@@ -108,6 +113,7 @@ class FreeTierGateway:
         if self._has_any_key:
             for p in self._ordered_providers(ctx_tokens):
                 models_to_try = [model] if model else list(p.models)
+                rate_limited_count = 0
                 for mdl in models_to_try:
                     try:
                         client = self._client(p, timeout=call_timeout)
@@ -131,10 +137,12 @@ class FreeTierGateway:
                             except Exception as e2:
                                 msg = str(e2).lower()
                         if "429" in msg or "rate" in msg or "413" in msg or "context" in msg:
-                            self._health[p.name] = False
-                            threading.Timer(30, lambda pn=p.name: self._health.__setitem__(pn, True)).start()
-                            break
+                            rate_limited_count += 1
+                            continue
                         continue
+                if rate_limited_count > 0 and rate_limited_count >= len(models_to_try):
+                    self._health[p.name] = False
+                    threading.Timer(30, lambda pn=p.name: self._health.__setitem__(pn, True)).start()
 
         try:
             mock_resp = self._mock.chat(messages, tools=tools, stream=stream, **kw)

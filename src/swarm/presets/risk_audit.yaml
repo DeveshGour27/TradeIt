@@ -16,7 +16,7 @@ risk_audit:
         Check max drawdown kill-switch proximity (if drawdown > 15% trigger halt).
         Read SQLite paper.db and audit_log.json for compliance.
         All prices in INR.
-      tools: [market_data, paper_trade, stock_fundamentals, read_file, load_skill]
+      tools: [market_data, paper_trade, paper_audit_log, stock_fundamentals, read_file, load_skill]
       readonly: true
       max_iterations: 6
 

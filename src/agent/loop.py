@@ -8,7 +8,7 @@ from src.agent.context_meter import ContextMeter
 from src.agent.tool_loading import prepare_catalog
 from src.agent.tool_lifecycle import ToolLifecycle
 from src.providers.gateway import FreeTierGateway
-from src.core.grounding import grounding_check
+from src.core.grounding import grounding_check, record_tool_artifacts
 from src.core.state import RunStateStore
 
 
@@ -257,10 +257,16 @@ class AgentLoop:
                             self._llm_usage[k] += usage.get(k, 0)
                         choice0 = (_safe_get(resp, "choices", default=[]) or [{}])[0]
                         msg = _safe_get(choice0, "message", default={})
-                        final_content = (_safe_get(msg, "content", default="") or "").strip()
+                        resp_model = _safe_get(resp, "model", default="mock")
+                        candidate = (_safe_get(msg, "content", default="") or "").strip()
+                        if resp_model in ("mock", "deterministic") and any(m.get("role") == "tool" for m in messages):
+                            candidate = self._fallback_summary(messages, react_trace, last_error)
+                        elif candidate.startswith("Tool budget reached"):
+                            candidate = self._fallback_summary(messages, react_trace, last_error)
+                        final_content = candidate
                         self._append_trace_to_run({
                             "iter": iteration, "event": "final_synthesis",
-                            "model": _safe_get(resp, "model", default="mock"), "usage": usage,
+                            "model": resp_model, "usage": usage,
                         })
                     except Exception as e:
                         last_error = str(e)
@@ -344,7 +350,14 @@ class AgentLoop:
                     last_progress[1] = time.monotonic()
                     all_results = exec_results + blocked_results
                     for r in all_results:
-                        messages.append({"role": "tool", "tool_call_id": r.get("tool_call_id", ""), "content": r.get("content", "")})
+                        raw_out = r.get("content", "")
+                        if r in exec_results:
+                            record_tool_artifacts(self._run_dir, r.get("name", ""), raw_out)
+                        messages.append({
+                            "role": "tool",
+                            "tool_call_id": r.get("tool_call_id", ""),
+                            "content": self._trim_tool_content_for_prompt(r.get("name", ""), raw_out),
+                        })
                     react_trace.append({"iter": iteration, "tools": [r.get("name", "") for r in all_results]})
                     self._trace.append({"iter": iteration, "event": "tool_calls", "tools": [r.get("name", "") for r in all_results]})
                     self._append_trace_to_run({"iter": iteration, "event": "tool_exec", "tools": [r.get("name", "") for r in all_results]})
@@ -471,6 +484,53 @@ class AgentLoop:
             for m in messages:
                 if m.get("role") == "assistant" and isinstance(m.get("content"), str) and len(m["content"]) > 800:
                     m["content"] = m["content"][:500] + "\n...[folded]...\n" + m["content"][-200:]
+
+    def _trim_tool_content_for_prompt(self, tool_name: str, raw_content: str) -> str:
+        """Keep long OHLCV/statement JSON compact in prompt context so free-tier 8k TPM providers don't 413."""
+        if not raw_content or len(raw_content) <= 2600:
+            return raw_content
+        if tool_name == "market_data":
+            try:
+                data = json.loads(raw_content)
+                bars = data.get("bars") or []
+                if isinstance(bars, list) and len(bars) > 10:
+                    closes = [float(b["close"]) for b in bars if isinstance(b.get("close"), (int, float))]
+                    highs = [float(b["high"]) for b in bars if isinstance(b.get("high"), (int, float))]
+                    lows = [float(b["low"]) for b in bars if isinstance(b.get("low"), (int, float))]
+                    compact = {
+                        "symbol": data.get("symbol"),
+                        "period": data.get("period"),
+                        "interval": data.get("interval"),
+                        "bar_count": len(bars),
+                        "start_date": data.get("start_date"),
+                        "end_date": data.get("end_date"),
+                        "last_close": data.get("last_close"),
+                        "period_high": round(max(highs), 2) if highs else None,
+                        "period_low": round(min(lows), 2) if lows else None,
+                        "period_return_pct": round(((closes[-1] - closes[0]) / closes[0]) * 100.0, 2) if len(closes) >= 2 and closes[0] else None,
+                        "recent_bars_tail_8": bars[-8:],
+                    }
+                    return json.dumps(compact, default=str)
+            except Exception:
+                pass
+        if tool_name == "stock_fundamentals":
+            try:
+                data = json.loads(raw_content)
+                cols = list(data.get("columns") or [])[:2]
+                stmt = data.get("data") or {}
+                if cols and isinstance(stmt, dict):
+                    trimmed = {
+                        col: {
+                            k: v
+                            for k, v in list((stmt.get(col) or {}).items())[:18]
+                            if v is not None and str(v) != "nan"
+                        }
+                        for col in cols
+                    }
+                    return json.dumps({"columns": cols, "data": trimmed}, default=str)[:2600]
+            except Exception:
+                pass
+        return raw_content[:2400] + "...[truncated]"
 
     def _nudge(self, messages, reason: str = "empty_response"):
         messages.append({"role": "user", "content": f"<system>Try again: {reason}. Regenerate with the same context.</system>"})

@@ -1,0 +1,750 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TradeIt — Quantitative Workstation (NSE/BSE)</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+
+  <!-- SINGLE DIRECT TOP BAR: Brand + Terminal, Backtest, Swarm, Ledger + Halt -->
+  <header class="topbar" id="topbar">
+    <div class="topbar-inner">
+      <a href="#terminal" class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+            <path d="M2 12V7M6 12V4M10 12V8M14 12V2" stroke="#165e39" stroke-width="1.8" stroke-linecap="square"/>
+          </svg>
+        </span>
+        <span class="brand-name">TradeIt</span>
+        <span class="brand-meta">NSE · BSE · INR</span>
+      </a>
+
+      <nav class="nav-links" id="top-nav" aria-label="Workstation modes">
+        <a href="#terminal" class="nav-link active" data-section="terminal">Terminal</a>
+        <a href="#backtest" class="nav-link" data-section="backtest">Backtest</a>
+        <a href="#swarm" class="nav-link" data-section="swarm">Swarm</a>
+        <a href="#ledger" class="nav-link" data-section="ledger">Ledger</a>
+        <span class="nav-active-bar" id="nav-active-bar"></span>
+      </nav>
+
+      <div class="topbar-controls">
+        <div class="status-pill" id="market-status-pill" title="IST Exchange Hours & LLM Gateway Route">
+          <span class="pulse-dot" id="system-pulse-dot"></span>
+          <span id="ist-clock">IST --:--</span>
+          <span>·</span>
+          <span id="session-badge">CHECKING</span>
+        </div>
+        <button type="button" class="btn-halt" id="btn-halt-toggle" aria-pressed="false">
+          <span id="halt-btn-label">Halt</span>
+        </button>
+      </div>
+    </div>
+    <div class="scroll-rail-wrap" aria-hidden="true">
+      <div class="scroll-rail-fill" id="scroll-rail-fill"></div>
+    </div>
+  </header>
+
+  <!-- KILL-SWITCH HALT BANNER -->
+  <div class="halt-banner" id="halt-banner" role="alert">
+    <div class="halt-banner-inner">
+      <span><strong>KILL-SWITCH ENGAGED</strong> — Paper execution and AgentLoop are halted in SQLite controls.</span>
+      <button type="button" class="btn btn-sm btn-ink" id="btn-banner-resume">Resume Operations</button>
+    </div>
+  </div>
+
+  <!-- KINETIC TELEMETRY RIBBON -->
+  <section class="telemetry-ribbon" aria-label="Live Portfolio Telemetry">
+    <div class="telemetry-ribbon-inner">
+      <div class="tele-cell" id="tele-nav-cell">
+        <span class="tele-label"><span>Total NAV</span><span>INR</span></span>
+        <div class="tele-value-row">
+          <span class="tele-value" data-counter data-format="inr" id="tele-nav">₹10,00,000.00</span>
+          <span class="tele-sub" id="tele-peak">Peak ₹10,00,000</span>
+        </div>
+      </div>
+      <div class="tele-cell">
+        <span class="tele-label"><span>Available Cash</span><span>CNC/MIS</span></span>
+        <div class="tele-value-row">
+          <span class="tele-value" data-counter data-format="inr" id="tele-cash">₹10,00,000.00</span>
+          <span class="tele-sub" id="tele-pos-val">Pos ₹0</span>
+        </div>
+      </div>
+      <div class="tele-cell" id="tele-pnl-cell">
+        <span class="tele-label"><span>Unrealized MTM</span><span>Live Cache</span></span>
+        <div class="tele-value-row">
+          <span class="tele-value" data-counter data-format="signed-inr" id="tele-pnl">₹0.00</span>
+          <span class="tele-sub" id="tele-pos-count">0 / 5 pos</span>
+        </div>
+      </div>
+      <div class="tele-cell">
+        <span class="tele-label"><span>Drawdown</span><span>15% Cap</span></span>
+        <div class="tele-value-row">
+          <span class="tele-value" data-counter data-format="pct" id="tele-dd">0.00%</span>
+          <span class="tele-sub" id="tele-kill">Armed</span>
+        </div>
+      </div>
+      <div class="tele-cell">
+        <span class="tele-label"><span>Statutory Fees</span><span>2026 Ledger</span></span>
+        <div class="tele-value-row">
+          <span class="tele-value" data-counter data-format="inr" id="tele-fees">₹0.00</span>
+          <span class="tele-sub" id="tele-trades-count">0 fills</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- MAIN QUANTITATIVE WORKSTATION CANVAS -->
+  <main class="workstation" id="workstation-main">
+
+    <!-- ===================================================================
+         TERMINAL
+         =================================================================== -->
+    <section class="ws-section" id="terminal" data-section-block="terminal">
+      <div class="sec-head">
+        <div class="sec-head-top">
+          <div class="sec-title-group">
+            <span class="sec-index" data-scroll-shift="14">TERMINAL</span>
+            <div>
+              <h1 class="sec-title" data-scroll-shift="8">Market Structure &amp; Execution</h1>
+              <p class="sec-subtitle">NSE/BSE OHLCV series, technical regime indicators, and SQLite paper execution with 2026 statutory fee math.</p>
+            </div>
+          </div>
+          <div class="sec-actions">
+            <span class="tag" id="market-source-tag">source: --</span>
+            <button type="button" class="btn btn-sm" id="btn-ask-symbol">Ask ReAct on <span id="ask-sym-label">RELIANCE.NS</span></button>
+          </div>
+        </div>
+        <div class="sec-rule" data-scroll-rule></div>
+      </div>
+
+      <!-- Watchlist Cards -->
+      <div class="watchlist-strip" id="watchlist-strip" data-reveal></div>
+
+      <!-- Candlestick + Order Ticket -->
+      <div class="terminal-grid">
+        <div class="panel" data-reveal>
+          <div class="chart-toolbar">
+            <div class="ticker-search-wrap">
+              <input type="text" class="input mono" id="ticker-input" value="RELIANCE.NS" placeholder="Symbol e.g. TCS or 532540" style="width: 170px;" />
+              <button type="button" class="btn btn-sm btn-ink" id="btn-load-symbol">Load</button>
+            </div>
+            <div class="period-tabs" id="period-tabs" role="tablist">
+              <button type="button" class="period-tab" data-period="5d">5D</button>
+              <button type="button" class="period-tab" data-period="1mo">1M</button>
+              <button type="button" class="period-tab" data-period="3mo">3M</button>
+              <button type="button" class="period-tab active" data-period="6mo">6M</button>
+              <button type="button" class="period-tab" data-period="1y">1Y</button>
+            </div>
+          </div>
+
+          <div class="ohlc-readout" id="ohlc-readout">
+            <span><strong id="ro-sym">RELIANCE.NS</strong></span>
+            <span>Date: <strong id="ro-date">--</strong></span>
+            <span>O: <strong id="ro-open">--</strong></span>
+            <span>H: <strong id="ro-high">--</strong></span>
+            <span>L: <strong id="ro-low">--</strong></span>
+            <span>C: <strong id="ro-close">--</strong></span>
+            <span>Vol: <strong id="ro-vol">--</strong></span>
+            <span>SMA20: <strong id="ro-sma20">--</strong></span>
+          </div>
+
+          <div class="chart-frame" id="candle-chart-frame">
+            <svg id="candle-svg" viewBox="0 0 820 340" aria-label="OHLCV Candlestick Chart"></svg>
+          </div>
+
+          <div class="terminal-stats-grid">
+            <div class="mini-stat">
+              <div class="mini-stat-k">Last Close</div>
+              <div class="mini-stat-v" id="stat-close" data-counter data-format="inr">--</div>
+            </div>
+            <div class="mini-stat">
+              <div class="mini-stat-k">Period Return</div>
+              <div class="mini-stat-v" id="stat-ret">--</div>
+            </div>
+            <div class="mini-stat">
+              <div class="mini-stat-k">Range High / Low</div>
+              <div class="mini-stat-v" id="stat-range">--</div>
+            </div>
+            <div class="mini-stat">
+              <div class="mini-stat-k">RSI (14)</div>
+              <div class="mini-stat-v" id="stat-rsi">--</div>
+            </div>
+          </div>
+
+          <div class="fundamentals-strip" id="fundamentals-strip" aria-label="Company Fundamentals">
+            <div class="fund-cell"><span class="fund-k">Sector</span><span class="fund-v" id="fund-sector">--</span></div>
+            <div class="fund-cell"><span class="fund-k">Market Cap</span><span class="fund-v" id="fund-mcap">--</span></div>
+            <div class="fund-cell"><span class="fund-k">Trailing P/E</span><span class="fund-v" id="fund-pe">--</span></div>
+            <div class="fund-cell"><span class="fund-k">52W High / Low</span><span class="fund-v" id="fund-52w">--</span></div>
+            <div class="fund-cell"><span class="fund-k">Target Mean</span><span class="fund-v" id="fund-target">--</span></div>
+          </div>
+        </div>
+
+        <!-- Paper Order & 2026 Fee Simulator -->
+        <div class="panel" data-reveal data-scroll-y="-10">
+          <div class="panel-head">
+            <h2 class="panel-title">Paper Order &amp; Statutory Cost Model</h2>
+            <span class="panel-meta">5 bps slippage</span>
+          </div>
+
+          <div class="order-segmented" id="side-toggle">
+            <button type="button" class="seg-btn active-buy" data-side="BUY">BUY</button>
+            <button type="button" class="seg-btn" data-side="SELL">SELL</button>
+          </div>
+
+          <div class="order-segmented" id="product-toggle" style="margin-top: 10px;">
+            <button type="button" class="seg-btn active-dark" data-product="DELIVERY">DELIVERY (CNC)</button>
+            <button type="button" class="seg-btn" data-product="INTRADAY">INTRADAY (MIS)</button>
+          </div>
+
+          <div class="order-form-grid">
+            <div class="field">
+              <label for="order-symbol">Symbol</label>
+              <input type="text" id="order-symbol" class="input mono" value="RELIANCE.NS" />
+            </div>
+            <div class="field">
+              <label for="order-qty">Quantity</label>
+              <input type="number" id="order-qty" class="input mono" value="10" min="1" step="1" />
+            </div>
+            <div class="field">
+              <label for="order-price">Reference Price (INR)</label>
+              <input type="number" id="order-price" class="input mono" value="0" min="0" step="0.05" />
+            </div>
+            <div class="field">
+              <label>Gross Turnover</label>
+              <div class="input mono" id="fee-turnover" style="background: var(--bg-inset);">₹0.00</div>
+            </div>
+          </div>
+
+          <div class="fee-matrix">
+            <div class="panel-meta" style="display:flex; justify-content:space-between;">
+              <span>2026 Statutory Breakdown</span>
+              <strong class="mono" style="color:var(--ink-primary);" id="fee-total-preview">₹0.00</strong>
+            </div>
+            <div class="fee-bar" id="fee-bar">
+              <div class="fee-seg stt" id="seg-stt" style="width:0%" title="STT"></div>
+              <div class="fee-seg slip" id="seg-slip" style="width:0%" title="Slippage"></div>
+              <div class="fee-seg dp" id="seg-dp" style="width:0%" title="DP Charge"></div>
+              <div class="fee-seg stamp" id="seg-stamp" style="width:0%" title="Stamp Duty"></div>
+              <div class="fee-seg other" id="seg-other" style="width:0%" title="Exchange + SEBI + GST + Brokerage"></div>
+            </div>
+            <div class="fee-rows">
+              <div class="fee-row"><span>Brokerage</span><strong id="f-brok">₹0.00</strong></div>
+              <div class="fee-row"><span>STT</span><strong id="f-stt">₹0.00</strong></div>
+              <div class="fee-row"><span>Stamp Duty</span><strong id="f-stamp">₹0.00</strong></div>
+              <div class="fee-row"><span>DP Charge</span><strong id="f-dp">₹0.00</strong></div>
+              <div class="fee-row"><span>Exchange + SEBI</span><strong id="f-exch">₹0.00</strong></div>
+              <div class="fee-row"><span>GST (18%)</span><strong id="f-gst">₹0.00</strong></div>
+              <div class="fee-row"><span>Slippage (5 bps)</span><strong id="f-slip">₹0.00</strong></div>
+              <div class="fee-row"><span>Net Cash Impact</span><strong id="f-impact">₹0.00</strong></div>
+            </div>
+          </div>
+
+          <div style="margin-top: 16px; display: flex; gap: 10px;">
+            <button type="button" class="btn btn-primary" id="btn-submit-order" style="flex: 1;">Execute Paper Order</button>
+          </div>
+          <div class="order-feedback" id="order-feedback"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         BACKTEST
+         =================================================================== -->
+    <section class="ws-section" id="backtest" data-section-block="backtest">
+      <div class="sec-head">
+        <div class="sec-head-top">
+          <div class="sec-title-group">
+            <span class="sec-index" data-scroll-shift="14">TIME-MACHINE</span>
+            <div>
+              <h2 class="sec-title" data-scroll-shift="8">Strategy Time-Machine &amp; Sandboxed Backtester</h2>
+              <p class="sec-subtitle">1-click historical replay on 1 year of NSE/BSE daily candles with 2026 Indian tax drag, Sharpe ratio, max drawdown, win rate, and net equity curve.</p>
+            </div>
+          </div>
+          <div class="sec-actions">
+            <span class="tag green">AST-SCRUBBED SANDBOX</span>
+            <span class="tag" id="bt-run-id-tag">run: --</span>
+          </div>
+        </div>
+        <div class="sec-rule" data-scroll-rule></div>
+      </div>
+
+      <!-- Backtest Runner Panel -->
+      <div class="panel" data-reveal>
+        <div class="bt-presets-bar">
+          <span class="panel-meta">1-Click Time-Machine Presets (1Y · DELIVERY):</span>
+          <div class="bt-presets-chips" id="bt-quick-presets">
+            <button type="button" class="prompt-chip" data-bt-strategy="momentum" data-bt-symbol="RELIANCE.NS" data-bt-period="1y">Reliance · 1Y Momentum</button>
+            <button type="button" class="prompt-chip" data-bt-strategy="mean_reversion" data-bt-symbol="TCS.NS" data-bt-period="1y">TCS · 1Y Mean Reversion</button>
+            <button type="button" class="prompt-chip" data-bt-strategy="breakout" data-bt-symbol="INFY.NS" data-bt-period="1y">Infosys · 1Y Breakout</button>
+            <button type="button" class="prompt-chip" data-bt-strategy="mean_reversion" data-bt-symbol="RELIANCE.NS" data-bt-period="1y">Reliance · 1Y Mean Reversion</button>
+          </div>
+        </div>
+
+        <div class="bt-controls" style="margin-top: 14px;">
+          <div class="field">
+            <label for="bt-strategy">Strategy Module</label>
+            <select id="bt-strategy" class="select">
+              <option value="momentum">Momentum (SMA 20/50 + Volume)</option>
+              <option value="mean_reversion">Mean Reversion (RSI 14 + BB 20)</option>
+              <option value="breakout">Donchian Breakout (20-Bar + Vol)</option>
+              <option value="bollinger_bands">Bollinger Bands Volatility</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="bt-symbol">Symbol</label>
+            <input type="text" id="bt-symbol" class="input mono" value="RELIANCE.NS" />
+          </div>
+          <div class="field">
+            <label for="bt-period">Historical Window</label>
+            <select id="bt-period" class="select mono">
+              <option value="3mo">3mo</option>
+              <option value="6mo">6mo</option>
+              <option value="1y" selected>1y (1 Year)</option>
+              <option value="2y">2y</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="bt-product">Fee Model</label>
+            <select id="bt-product" class="select mono">
+              <option value="DELIVERY" selected>DELIVERY</option>
+              <option value="INTRADAY">INTRADAY</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="bt-capital">Capital (₹)</label>
+            <input type="number" id="bt-capital" class="input mono" value="100000" min="1000" step="10000" />
+          </div>
+          <div class="field">
+            <label for="bt-sizing">Position Size</label>
+            <select id="bt-sizing" class="select mono">
+              <option value="auto" selected>Auto-Fit Capital</option>
+              <option value="fixed">Fixed Lot Qty</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="bt-qty" id="bt-qty-label">Lot Qty (Auto)</label>
+            <input type="number" id="bt-qty" class="input mono" value="25" min="1" disabled />
+          </div>
+          <button type="button" class="btn btn-primary" id="btn-run-backtest">Run Time-Machine</button>
+        </div>
+
+        <div class="order-feedback" id="bt-feedback" role="status"></div>
+
+        <div style="margin-top: 14px; display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
+          <span class="panel-meta">Persisted Run Artifacts (runs/)</span>
+          <div class="bt-runs-strip" id="bt-runs-strip"></div>
+        </div>
+      </div>
+
+      <!-- Kinetic Backtest KPI Strip -->
+      <div class="kpi-grid-6" data-reveal>
+        <div class="kpi-card">
+          <div class="kpi-card-label">Net Profit (After Fees)</div>
+          <div class="kpi-card-val" id="bt-pnl" data-counter data-format="signed-inr">--</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-card-label">Total Return</div>
+          <div class="kpi-card-val" id="bt-ret" data-counter data-format="pct">--</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-card-label">Sharpe Ratio</div>
+          <div class="kpi-card-val" id="bt-sharpe" data-counter data-format="dec2">--</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-card-label">Max Drawdown</div>
+          <div class="kpi-card-val neg" id="bt-dd" data-counter data-format="pct">--</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-card-label">Win Rate</div>
+          <div class="kpi-card-val" id="bt-win" data-counter data-format="pct">--</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-card-label">Taxes &amp; Fees (INR)</div>
+          <div class="kpi-card-val" id="bt-fees" data-counter data-format="inr">--</div>
+        </div>
+      </div>
+
+      <!-- Equity Curve & Trades/Code -->
+      <div class="bt-visual-grid">
+        <div class="panel" data-reveal>
+          <div class="panel-head">
+            <h3 class="panel-title">Net Post-Fee Equity Curve &amp; Drawdown Trough</h3>
+            <span class="panel-meta" id="bt-equity-meta">equity.csv</span>
+          </div>
+          <div class="equity-chart-box" id="equity-chart-box">
+            <svg id="equity-svg" viewBox="0 0 700 290" aria-label="Equity Curve and Drawdown Chart"></svg>
+          </div>
+        </div>
+
+        <div class="panel" data-reveal>
+          <div class="panel-head">
+            <h3 class="panel-title">Simulated Fills &amp; Strategy Script</h3>
+            <div style="display:flex; gap:6px;">
+              <button type="button" class="btn btn-sm" id="btn-tab-trades">trades.csv</button>
+              <button type="button" class="btn btn-sm" id="btn-tab-code">strategy.py</button>
+            </div>
+          </div>
+          <div id="bt-trades-pane" class="data-table-wrap" style="max-height: 260px; overflow:auto;">
+            <table class="data-table">
+              <thead>
+                <tr><th>Date / Side</th><th>Price</th><th>Fees</th><th>P&amp;L</th></tr>
+              </thead>
+              <tbody id="bt-trades-body">
+                <tr><td colspan="4" class="mono" style="color:var(--ink-muted);">Select or execute a run to inspect fills.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <pre class="code-block" id="bt-code-pane" style="display:none;"></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================
+         SWARM
+         =================================================================== -->
+    <section class="ws-section" id="swarm" data-section-block="swarm">
+      <div class="sec-head">
+        <div class="sec-head-top">
+          <div class="sec-title-group">
+            <span class="sec-index" data-scroll-shift="14">SWARM</span>
+            <div>
+              <h2 class="sec-title" data-scroll-shift="8">Committee Research &amp; Evidence Handoff</h2>
+              <p class="sec-subtitle">Role-scoped AgentLoop analysts with tool allowlists, sequential cooldowns, PM synthesis, and fail-closed grounding.</p>
+            </div>
+          </div>
+          <div class="sec-actions">
+            <span class="tag" id="swarm-grounding-tag">grounding: --</span>
+          </div>
+        </div>
+        <div class="sec-rule" data-scroll-rule></div>
+      </div>
+
+      <!-- Swarm Launcher -->
+      <div class="panel" data-reveal>
+        <div class="swarm-launch-bar">
+          <div class="field">
+            <label for="swarm-preset">Committee Preset</label>
+            <select id="swarm-preset" class="select">
+              <option value="bull_bear_committee">bull_bear_committee — Bull vs Bear Debate + PM</option>
+              <option value="quant_research">quant_research — Scout + Quant Dev + Risk + PM</option>
+              <option value="risk_audit">risk_audit — Auditor + Risk Officer + Reporter</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="swarm-target">Target Ticker or Mandate</label>
+            <input type="text" id="swarm-target" class="input mono" value="RELIANCE.NS" />
+          </div>
+          <button type="button" class="btn btn-primary" id="btn-run-swarm">Convene Swarm Committee</button>
+        </div>
+
+        <div style="margin-top: 14px; display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
+          <span class="panel-meta">Persisted Swarm Checkpoints</span>
+          <div class="bt-runs-strip" id="swarm-history-strip"></div>
+        </div>
+      </div>
+
+      <!-- Live Stage Stepper -->
+      <div class="swarm-pipeline" id="swarm-pipeline" data-reveal></div>
+
+      <!-- PM Verdict & Grounding Report -->
+      <div class="verdict-banner" id="verdict-banner" data-reveal>
+        <div style="flex:1; min-width:260px;">
+          <div class="panel-meta" id="verdict-meta">PM SYNTHESIS · PRESET --</div>
+          <div class="verdict-stamp hold" id="verdict-stamp">HOLD</div>
+          <div class="verdict-summary" id="verdict-summary"></div>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:8px; align-items:flex-end;">
+          <span class="tag" id="verdict-grounding-badge">UNVERIFIED</span>
+          <span class="panel-meta" id="verdict-grounding-reason">No run selected</span>
+        </div>
+      </div>
+
+      <!-- Analyst Role Cards -->
+      <div class="swarm-roles-grid" id="swarm-roles-grid" data-reveal></div>
+    </section>
+
+    <!-- ===================================================================
+         LEDGER
+         =================================================================== -->
+    <section class="ws-section" id="ledger" data-section-block="ledger">
+      <div class="sec-head">
+        <div class="sec-head-top">
+          <div class="sec-title-group">
+            <span class="sec-index" data-scroll-shift="14">LEDGER</span>
+            <div>
+              <h2 class="sec-title" data-scroll-shift="8">Portfolio Risk Caps &amp; SQLite Audit Trail</h2>
+              <p class="sec-subtitle">Pre-trade exposure limits (10% single position, 30% sector, 5 max positions, 15% drawdown kill-switch) &amp; full fee audit.</p>
+            </div>
+          </div>
+          <div class="sec-actions">
+            <button type="button" class="btn btn-sm" id="btn-refresh-ledger">Sync SQLite</button>
+          </div>
+        </div>
+        <div class="sec-rule" data-scroll-rule></div>
+      </div>
+
+      <div class="ledger-top-grid">
+        <!-- Risk Gauges + Cumulative Statutory Fee Breakdown -->
+        <div class="panel" data-reveal>
+          <div class="panel-head">
+            <h3 class="panel-title">Risk Limits &amp; Cumulative Statutory Drag</h3>
+            <span class="panel-meta">data/paper.db</span>
+          </div>
+
+          <div class="gauge-list">
+            <div class="gauge-item">
+              <div class="gauge-head">
+                <span>Drawdown vs Kill-Switch Threshold</span>
+                <strong id="g-dd-label">0.0% / 15.0%</strong>
+              </div>
+              <div class="gauge-track"><div class="gauge-fill" id="g-dd-fill" style="width:0%"></div></div>
+            </div>
+            <div class="gauge-item">
+              <div class="gauge-head">
+                <span>Concurrent Positions</span>
+                <strong id="g-pos-label">0 / 5 MAX</strong>
+              </div>
+              <div class="gauge-track"><div class="gauge-fill" id="g-pos-fill" style="width:0%"></div></div>
+            </div>
+            <div class="gauge-item">
+              <div class="gauge-head">
+                <span>Capital Deployed</span>
+                <strong id="g-dep-label">0.0%</strong>
+              </div>
+              <div class="gauge-track"><div class="gauge-fill" id="g-dep-fill" style="width:0%"></div></div>
+            </div>
+          </div>
+
+          <div class="fee-matrix" style="margin-top: 20px;">
+            <div class="panel-meta" style="display:flex; justify-content:space-between;">
+              <span>Cumulative Statutory Charges Paid</span>
+              <strong class="mono" style="color:var(--ink-primary);" id="ledger-fee-total">₹0.00</strong>
+            </div>
+            <div class="fee-rows" id="ledger-fee-rows">
+              <div class="fee-row"><span>STT</span><strong id="lf-stt">₹0.00</strong></div>
+              <div class="fee-row"><span>Stamp Duty</span><strong id="lf-stamp">₹0.00</strong></div>
+              <div class="fee-row"><span>DP Charges</span><strong id="lf-dp">₹0.00</strong></div>
+              <div class="fee-row"><span>Slippage</span><strong id="lf-slip">₹0.00</strong></div>
+              <div class="fee-row"><span>Exchange + SEBI</span><strong id="lf-exch">₹0.00</strong></div>
+              <div class="fee-row"><span>GST + Brokerage</span><strong id="lf-gst">₹0.00</strong></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Open Positions Table -->
+        <div class="panel" data-reveal>
+          <div class="panel-head">
+            <h3 class="panel-title">Open Positions (MTM)</h3>
+            <span class="panel-meta" id="pos-table-meta">0 active</span>
+          </div>
+          <div class="data-table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Symbol</th>
+                  <th>Qty</th>
+                  <th>Avg Price</th>
+                  <th>LTP</th>
+                  <th>Market Value</th>
+                  <th>MTM P&amp;L</th>
+                  <th>Weight</th>
+                </tr>
+              </thead>
+              <tbody id="positions-body">
+                <tr><td colspan="7" class="mono" style="color:var(--ink-muted);">No open positions.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- Full Audit Trail -->
+      <div class="panel" data-reveal>
+        <div class="panel-head">
+          <h3 class="panel-title">SQLite Execution &amp; Control Audit Log</h3>
+          <div style="display:flex; gap:6px;" id="audit-filter-tabs">
+            <button type="button" class="btn btn-sm btn-ink" data-audit-filter="ALL">All</button>
+            <button type="button" class="btn btn-sm" data-audit-filter="ORDER">Orders</button>
+            <button type="button" class="btn btn-sm" data-audit-filter="CONTROL">Controls</button>
+          </div>
+        </div>
+        <div class="data-table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Timestamp</th>
+                <th>Event</th>
+                <th>Instrument</th>
+                <th>Side / Product</th>
+                <th>Qty × Exec Price</th>
+                <th>Statutory Fees (INR)</th>
+              </tr>
+            </thead>
+            <tbody id="audit-log-body">
+              <tr><td colspan="6" class="mono" style="color:var(--ink-muted);">Loading SQLite ledger...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Safeguarded Workstation Maintenance & Reset Trigger (placed away from trading controls) -->
+      <div class="panel maintenance-panel" id="maintenance-panel" data-reveal>
+        <div class="maintenance-row">
+          <div>
+            <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+              <h3 class="panel-title">Workstation Data Maintenance</h3>
+              <span class="tag">SAFEGUARDED</span>
+            </div>
+            <p class="maintenance-desc">
+              Resetting permanently clears simulated open positions, SQLite trade/fee history, control flags, and saved backtest/swarm run directories, restoring paper capital to ₹10,00,000.00. Requires explicit review on the confirmation page every time.
+            </p>
+          </div>
+          <button type="button" class="btn btn-clay-outline" id="btn-open-reset-page">Reset Workstation Data...</button>
+        </div>
+        <div class="order-feedback" id="reset-status-banner" role="status"></div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- =====================================================================
+       FULL WORKSTATION RESET CONFIRMATION PAGE (Dedicated Modal Screen)
+       ===================================================================== -->
+  <div class="reset-page-overlay" id="reset-confirm-page" role="dialog" aria-modal="true" aria-labelledby="reset-page-title" aria-hidden="true">
+    <div class="reset-page-card">
+      <div class="reset-page-head">
+        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+          <span class="mono" style="font-size:0.74rem; letter-spacing:0.06em; text-transform:uppercase; color:var(--ink-secondary);">Workstation Reset · Confirmation Page</span>
+          <span class="tag clay">IRREVERSIBLE ACTION</span>
+        </div>
+        <button type="button" class="btn btn-sm" id="btn-reset-close-x" aria-label="Close confirmation page">Esc · Return</button>
+      </div>
+
+      <div class="reset-page-body">
+        <div>
+          <h2 class="reset-page-title" id="reset-page-title">All Workstation Data Will Be Reset</h2>
+          <p class="reset-page-subtitle">
+            Review the guidelines and live data impact below before confirming. Nothing is modified until you acknowledge the guidelines and press <strong>Reset All Data Fully</strong>.
+          </p>
+        </div>
+
+        <div class="reset-impact-grid">
+          <div class="mini-stat">
+            <div class="mini-stat-k">Open Positions</div>
+            <div class="mini-stat-v" id="reset-impact-positions">--</div>
+          </div>
+          <div class="mini-stat">
+            <div class="mini-stat-k">Ledger Trades</div>
+            <div class="mini-stat-v" id="reset-impact-trades">--</div>
+          </div>
+          <div class="mini-stat">
+            <div class="mini-stat-k">Run Artifacts (runs/)</div>
+            <div class="mini-stat-v" id="reset-impact-runs">--</div>
+          </div>
+          <div class="mini-stat">
+            <div class="mini-stat-k">Restored Cash</div>
+            <div class="mini-stat-v" style="color:var(--green-ink);">₹10,00,000.00</div>
+          </div>
+        </div>
+
+        <div class="reset-guidelines-box">
+          <div class="panel-meta" style="color:var(--ink-primary); font-weight:600; margin-bottom:8px;">GUIDELINES — READ BEFORE PROCEEDING</div>
+          <ol class="reset-guidelines-list">
+            <li><strong>Paper Portfolio &amp; Kill-Switch Reset:</strong> Account cash and capital in SQLite (<code>data/paper.db</code>) reset to <strong>₹10,00,000.00</strong>, peak NAV tracking resets, and any active halt lock is cleared.</li>
+            <li><strong>Open MTM Positions Deleted:</strong> All active holdings listed in Open Positions (MTM) are permanently erased without booking closing fills.</li>
+            <li><strong>Trades &amp; Statutory Ledger Purged:</strong> Every simulated trade fill, STT/DP/slippage total, and execution audit entry is deleted permanently.</li>
+            <li><strong>Backtest, Swarm &amp; Trace Artifacts Removed:</strong> All persisted run directories in <code>runs/</code> (backtest curves, <code>strategy.py</code> scripts, swarm dossiers) and current ReAct thread history are deleted.</li>
+            <li><strong>No Undo / Fresh Confirmation Every Time:</strong> Deleted data cannot be recovered. Every future reset requires visiting this confirmation page again.</li>
+          </ol>
+        </div>
+
+        <label class="reset-ack-label" for="reset-ack-checkbox">
+          <input type="checkbox" id="reset-ack-checkbox" />
+          <span>I have read the guidelines above and understand that <strong>all workstation data will be permanently reset</strong>.</span>
+        </label>
+
+        <div class="order-feedback err" id="reset-modal-error" role="alert"></div>
+      </div>
+
+      <div class="reset-page-foot">
+        <button type="button" class="btn" id="btn-reset-cancel">Cancel &amp; Return Safely</button>
+        <button type="button" class="btn btn-clay" id="btn-reset-confirm" disabled>Reset All Data Fully</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- =====================================================================
+       INTERACTIVE REACT COMMAND DOCK & RESEARCH TRACE SHEET (Non-Chatbot)
+       ===================================================================== -->
+  <div class="react-dock-wrap" aria-label="Interactive ReAct Command Dock">
+    <div class="react-dock-shell">
+
+      <!-- Slide-up ReAct Execution & Grounding Sheet -->
+      <div class="react-sheet" id="react-sheet" aria-hidden="true">
+        <div class="react-sheet-head">
+          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+            <strong style="font-family:var(--font-display); font-size:0.92rem;">ReAct AgentLoop &amp; Tool Trace</strong>
+            <span class="tag" id="chat-grounding-pill">idle</span>
+            <div class="ctx-meter-pill" title="ContextMeter 6,000 TPM budget (<5.5k Groq / >=5.5k Mistral)">
+              <span id="chat-usage-meta">0 / 6000 tok</span>
+              <div class="ctx-meter-bar"><div class="ctx-meter-fill" id="ctx-meter-fill"></div></div>
+            </div>
+          </div>
+          <div style="display:flex; align-items:center; gap:8px;">
+            <button type="button" class="btn btn-sm" id="btn-jump-run" style="display:none;">Inspect Artifact</button>
+            <button type="button" class="btn btn-sm" id="btn-clear-sheet">Clear</button>
+            <button type="button" class="btn btn-sm" id="btn-close-sheet">Collapse</button>
+          </div>
+        </div>
+
+        <div class="react-sheet-body">
+          <div class="react-messages" id="react-messages">
+            <div class="react-msg assistant">
+              <div class="react-msg-role"><span>AGENTLOOP READY</span><span>DEFERRED SCHEMAS</span></div>
+              <div>Query NSE/BSE fundamentals, trigger sandboxed backtests, check statutory fee drag, or inspect portfolio exposure. Tool executions and fail-closed grounding results appear in the adjacent trace column.</div>
+            </div>
+          </div>
+
+          <div class="react-trace-col" id="react-trace-col">
+            <div class="panel-meta">EXECUTION TRACE (trace.jsonl)</div>
+            <div class="trace-step">
+              <strong>Waiting for command</strong>
+              <span style="color:var(--ink-muted);">Pre-loaded: market_data, backtest, paper_trade, paper_audit_log, stock_fundamentals</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Persistent Bottom Command Rail -->
+      <form class="react-command-bar" id="react-command-form">
+        <div class="react-command-row">
+          <span class="kbd-badge">⌘K</span>
+          <input
+            type="text"
+            class="react-input"
+            id="react-input"
+            placeholder="Command ReAct AgentLoop (e.g. 'Analyze RELIANCE.NS fundamentals and recent trend' or 'Check paper audit fees')..."
+            autocomplete="off"
+          />
+          <button type="button" class="btn btn-sm" id="btn-toggle-sheet">Trace Sheet</button>
+          <button type="submit" class="btn btn-sm btn-primary" id="btn-send-react">Run Loop</button>
+        </div>
+        <div class="react-chips">
+          <button type="button" class="prompt-chip" data-prompt="Analyze RELIANCE.NS price trend, RSI, and fundamentals.">RELIANCE.NS Brief</button>
+          <button type="button" class="prompt-chip" data-prompt="Check my current paper portfolio positions and recent audit log fees.">Portfolio &amp; Fee Audit</button>
+          <button type="button" class="prompt-chip" data-prompt="Compare TCS.NS vs INFY.NS 6-month momentum and volatility.">TCS vs INFY Momentum</button>
+          <button type="button" class="prompt-chip" data-prompt="What is the statutory DELIVERY fee breakdown for buying 20 shares of RELIANCE at 1200?">DELIVERY Fee Check</button>
+        </div>
+      </form>
+
+    </div>
+  </div>
+
+  <script src="/static/motion.js"></script>
+  <script src="/static/charts.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

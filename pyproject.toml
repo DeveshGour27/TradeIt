@@ -28,6 +28,7 @@ dev = [
 ]
 
 [project.scripts]
+tradeit = "src.main:cli_entry"
 vibe-free = "src.main:cli_entry"
 
 [tool.setuptools.packages.find]

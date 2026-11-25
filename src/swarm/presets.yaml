@@ -30,7 +30,7 @@ presets:
     roles:
       - name: auditor
         system: "You are a risk auditor. Check a strategy/portfolio for: position limits respected, max drawdown kill-switch compliance, Indian statutory fee accuracy (STT, stamp, GST, DP), mandate compliance, and slippage modeling. All prices in INR."
-        tools: [market_data, paper_trade, stock_fundamentals, read_file, load_skill]
+        tools: [market_data, paper_trade, paper_audit_log, stock_fundamentals, read_file, load_skill]
       - name: reporter
         system: "You are a risk report generator. Produce a structured risk audit report with: summary, key findings, recommendations, action items, and a go/no-go verdict. Reference specific audit_log.json entries and metrics.json data. Do NOT re-fetch data."
         tools: [read_file, write_file, load_skill]
