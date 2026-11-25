@@ -1,5 +1,6 @@
 """SQLite session/strategy store."""
-import sqlite3, json
+import json
+import sqlite3
 from pathlib import Path
 
 DB_PATH = Path("data/vibe.db")

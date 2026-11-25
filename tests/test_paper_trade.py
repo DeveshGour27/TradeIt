@@ -1,5 +1,7 @@
 """pytest tests for paper trading engine."""
-import json, sqlite3, tempfile
+import json
+import sqlite3
+import tempfile
 from pathlib import Path
 from src.trading.paper_engine import PaperEngine
 
@@ -95,7 +97,7 @@ class TestPaperEngine:
         
         # Engine starts with 1M capital, should not be killed immediately
         nav = engine.get_nav({})
-        assert nav["kill_switch"] == False
+        assert nav["kill_switch"] is False
 
     def test_nav_includes_open_positions_and_drawdown(self):
         """Regression test: NAV includes open positions so buying doesn't trigger false drawdown."""

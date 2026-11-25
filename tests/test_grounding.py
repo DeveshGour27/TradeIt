@@ -1,5 +1,6 @@
 """pytest tests for fail-closed grounding verification."""
-import json, tempfile
+import json
+import tempfile
 from pathlib import Path
 from src.core.grounding import load_artifacts, verify_report, grounding_check
 
@@ -37,10 +38,10 @@ class TestGrounding:
 
         # Create a report with matching NAV
         report = "The NAV is 1050000.0 INR"
-        artifacts = load_artifacts(Path(td) / "artifacts")
+        artifacts = load_artifacts(Path(td))
 
-        result = verify_report(report, {"metrics": {"total_nav": 1050000.0}, "audit_log": []})
-        assert result["verified"] == True or result["matched"] > 0
+        result = verify_report(report, artifacts)
+        assert result["verified"] or result["matched"] > 0
 
     def test_grounding_check_missing_dir(self):
         """Test grounding check with missing run directory."""

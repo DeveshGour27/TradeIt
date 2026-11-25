@@ -1,5 +1,8 @@
 """Tool execution: parallel readonly, serial mutating, dedup, replay cache."""
-import json, threading, concurrent.futures
+import concurrent.futures
+import json
+import threading
+from typing import Any
 from src.tools.base import ToolCatalog
 
 class ToolLifecycle:
@@ -14,23 +17,24 @@ class ToolLifecycle:
             self._called_ok.clear()
             self._replay_cache.clear()
 
-    def execute_batch(self, tool_calls: list) -> list[dict]:
+    def _is_readonly(self, name: str) -> bool:
+        tool = self.catalog.get(name)
+        return bool(tool is not None and tool.readonly)
+
+    def execute_batch(self, tool_calls: list) -> list[dict[Any, Any]]:
         """Execute a batch of tool calls. Readonly in parallel, mutating serial."""
-        readonly = [tc for tc in tool_calls if self.catalog.get(tc["name"]) and self.catalog.get(tc["name"]).readonly]
-        mutating = [tc for tc in tool_calls if not (self.catalog.get(tc["name"]) and self.catalog.get(tc["name"]).readonly)]
-        results = [None] * len(tool_calls)
+        readonly = [(i, tc) for i, tc in enumerate(tool_calls) if self._is_readonly(tc["name"])]
+        mutating = [(i, tc) for i, tc in enumerate(tool_calls) if not self._is_readonly(tc["name"])]
+        results: list[dict[Any, Any]] = [{} for _ in tool_calls]
         # parallel readonly
         if readonly:
             with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
-                futs = {ex.submit(self._exec_one, tc): tc for tc in readonly}
+                futs = {ex.submit(self._exec_one, tc): i for i, tc in readonly}
                 for f in concurrent.futures.as_completed(futs):
-                    tc = futs[f]
-                    idx = tool_calls.index(tc)
-                    results[idx] = f.result()
+                    results[futs[f]] = f.result()
         # serial mutating
-        for tc in mutating:
-            idx = tool_calls.index(tc)
-            results[idx] = self._exec_one(tc)
+        for i, tc in mutating:
+            results[i] = self._exec_one(tc)
         return results
 
     def _exec_one(self, tc: dict) -> dict:

@@ -1,5 +1,7 @@
 """Interactive CLI for vibe-trading-free / TradeIt."""
-import json, shutil, threading
+import json
+import shutil
+import threading
 from pathlib import Path
 from dotenv import load_dotenv
 load_dotenv()

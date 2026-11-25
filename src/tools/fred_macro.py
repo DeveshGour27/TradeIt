@@ -1,5 +1,7 @@
 """FRED macro data (free API key or CSV fallback)."""
-import json, os, time
+import json
+import os
+import time
 from pathlib import Path
 from src.tools.base import BaseTool
 

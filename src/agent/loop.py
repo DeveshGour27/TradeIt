@@ -1,5 +1,7 @@
 """Single ReAct AgentLoop — shared by CLI, API, Swarm."""
-import json, threading, time
+import json
+import threading
+import time
 from pathlib import Path
 from typing import Any
 from src.agent.context_meter import ContextMeter
@@ -180,7 +182,7 @@ class AgentLoop:
     def run(self, user_message, history=None, session_id="", system_prompt: str | None = None) -> dict:
         history = history or []
         sys_prompt = system_prompt or self._system_prompt()
-        messages = [{"role": "system", "content": sys_prompt}]
+        messages: list[dict[str, Any]] = [{"role": "system", "content": sys_prompt}]
         messages += history
         messages.append({"role": "user", "content": user_message})
 
@@ -196,7 +198,7 @@ class AgentLoop:
         self.lifecycle.reset()
         iteration = 0
         final_content = ""
-        react_trace = []
+        react_trace: list[dict[str, Any]] = []
         grounding_retries = 0
         MAX_GROUNDING_RETRIES = 2
         last_error = ""

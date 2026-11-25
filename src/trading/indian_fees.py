@@ -25,8 +25,6 @@ def compute_fees(qty: int, price: float, side: str, product: str = "DELIVERY",
     side = (side or "BUY").strip().upper()
     turnover = qty * price
     slippage = turnover * (slippage_bps / 10000.0)
-    adj_price = price * (1 + slippage_bps/10000.0) if side == "BUY" else price * (1 - slippage_bps/10000.0)
-    adj_turnover = qty * adj_price
 
     fb = FeeBreakdown(slippage=round(slippage, 2))
     if product == "DELIVERY":

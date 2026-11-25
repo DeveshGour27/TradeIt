@@ -1,5 +1,8 @@
 """Offline regression tests for backtest sandbox, market_data period, and swarm runtime."""
-import json, tempfile, threading, time
+import json
+import tempfile
+import threading
+import time
 from pathlib import Path
 import pandas as pd
 import numpy as np
