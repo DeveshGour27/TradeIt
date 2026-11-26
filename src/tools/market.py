@@ -210,7 +210,11 @@ class MarketDataTool(BaseTool):
 
     def execute(self, symbol="", period="1mo", interval="1d", force_refresh: bool = False, **kw):
         import yfinance as yf
-        sym = normalize(symbol)
+        from src.trading.symbols import resolve_bse_alias
+        try:
+            sym = resolve_bse_alias(normalize(symbol))
+        except ValueError as exc:
+            return json.dumps({"error": str(exc), "period": normalize_period(period)})
         norm_period = normalize_period(period)
         norm_interval = (interval or "1d").strip()
         key = _cache_key("md_v3", sym, norm_period, norm_interval)
@@ -221,8 +225,28 @@ class MarketDataTool(BaseTool):
                 return json.dumps(cached)
         try:
             t = yf.Ticker(sym)
-            df = t.history(period=norm_period, interval=norm_interval)
-            records = _df_to_records(df, interval=norm_interval)
+            try:
+                df = t.history(period=norm_period, interval=norm_interval)
+            except TypeError:
+                raise
+            except Exception:
+                df = None
+            need_ns_hist = (df is None or df.empty) or (
+                sym.endswith(".BO")
+                and norm_period in ("3mo", "6mo", "1y", "2y", "5y", "ytd", "max")
+                and len(df) < 15
+            )
+            if need_ns_hist and sym.endswith(".BO"):
+                ns_fallback = sym[:-3] + ".NS"
+                t_ns = yf.Ticker(ns_fallback)
+                try:
+                    df_ns = t_ns.history(period=norm_period, interval=norm_interval)
+                except Exception:
+                    df_ns = None
+                if df_ns is not None and len(df_ns) > (len(df) if df is not None else 0):
+                    df = df_ns
+                    t = t_ns
+            records = _df_to_records(df, interval=norm_interval) if df is not None else []
             if norm_interval == "1d":
                 records = _patch_latest_daily_bar(t, records)
             if not records:

@@ -20,6 +20,7 @@ from src.tools.market import MarketDataTool, normalize_period, _effective_ttl
 from src.tools.stock_fundamentals import StockFundamentalsTool
 from src.trading.indian_fees import compute_fees, normalize_product
 from src.trading.paper_engine import PaperEngine
+from src.trading.symbols import search_symbols
 from src.trading.ticker import normalize as normalize_ticker
 
 router = APIRouter(prefix="/api", tags=["workstation"])
@@ -313,7 +314,18 @@ def _compute_series_indicators(bars: list[dict[str, Any]]) -> dict[str, Any]:
 
 def fetch_market_payload(symbol: str, period: str = "6mo", interval: str = "1d", refresh: bool = False) -> dict[str, Any]:
     """Fetch OHLCV series via MarketDataTool with resilient disk-cache fallback."""
-    sym = normalize_ticker(symbol)
+    try:
+        sym = normalize_ticker(symbol)
+    except ValueError as exc:
+        return {
+            "symbol": symbol.strip().upper(),
+            "period": normalize_period(period),
+            "interval": (interval or "1d").strip(),
+            "source": "unavailable",
+            "error": str(exc),
+            "bars": [],
+            "summary": {},
+        }
     norm_period = normalize_period(period)
     norm_interval = (interval or "1d").strip()
 
@@ -366,7 +378,10 @@ def _latest_cached_prices(symbols: list[str]) -> dict[str, float]:
     now = _time.time()
     ttl = _effective_ttl("1mo", "1d")
     for sym in symbols:
-        norm = normalize_ticker(sym)
+        try:
+            norm = normalize_ticker(sym)
+        except ValueError:
+            continue
         c_1d = _find_cached_bars(norm, "1d", "1d")
         c_1mo = _find_cached_bars(norm, "1mo", "1d")
         candidates = [c for c in (c_1d, c_1mo) if c and c.get("last_close") is not None]
@@ -392,10 +407,20 @@ def _latest_cached_prices(symbols: list[str]) -> dict[str, float]:
     return prices
 
 
+@router.get("/symbols/search")
+def symbols_search(
+    q: str = Query(default=""),
+    limit: int = Query(default=12, ge=1, le=50),
+    remote: bool = Query(default=True),
+) -> dict[str, Any]:
+    """Search NSE, BSE, Indian Indices, and Global tickers with delisted-ticker guidance."""
+    return search_symbols(q, limit=limit, allow_remote=remote)
+
+
 @router.get("/watchlist")
 def watchlist(refresh: bool = Query(default=False)) -> dict[str, Any]:
     """Return institutional NSE watchlist snapshot using available cached/yfinance bars."""
-    tickers = ["RELIANCE.NS", "TCS.NS", "INFY.NS", "TATASTEEL.NS"]
+    tickers = ["RELIANCE.NS", "TCS.NS", "INFY.NS", "HDFCBANK.NS", "TATASTEEL.NS"]
     items = []
     for sym in tickers:
         data = fetch_market_payload(sym, period="1mo", interval="1d", refresh=refresh)
@@ -437,7 +462,10 @@ def market(
 
 
 def _run_live_signal(symbol: str, period: str = "1d", interval: str | None = None, refresh: bool = True) -> dict[str, Any]:
-    sym = normalize_ticker(symbol)
+    try:
+        sym = normalize_ticker(symbol)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     norm_period = normalize_period(period)
     resolved_interval = interval if interval is not None else ("5m" if norm_period == "1d" else "1d")
 
@@ -537,7 +565,10 @@ def portfolio() -> dict[str, Any]:
 @router.post("/fee-preview")
 def fee_preview(req: FeePreviewRequest) -> dict[str, Any]:
     """Compute exact 2026 Indian statutory cost breakdown without placing an order."""
-    sym = normalize_ticker(req.symbol)
+    try:
+        sym = normalize_ticker(req.symbol)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     px = float(req.price or 0.0)
     if px <= 0.0:
         prices = _latest_cached_prices([sym])
@@ -577,7 +608,10 @@ def paper_order(req: PaperOrderRequest) -> dict[str, Any]:
     if main_mod._halted:
         return {"status": "rejected", "reason": "trading halted via /halt kill switch"}
 
-    sym = normalize_ticker(req.symbol)
+    try:
+        sym = normalize_ticker(req.symbol)
+    except ValueError as exc:
+        return {"status": "rejected", "reason": str(exc)}
     px = float(req.price or 0.0)
     if px <= 0.0:
         prices = _latest_cached_prices([sym])
@@ -871,7 +905,10 @@ def run_backtest_endpoint(req: BacktestRunRequest) -> dict[str, Any]:
     strategy = req.strategy.strip().lower()
     if strategy not in _PRESET_STRATEGIES:
         raise HTTPException(status_code=400, detail=f"Unknown strategy '{strategy}'")
-    sym = normalize_ticker(req.symbol)
+    try:
+        sym = normalize_ticker(req.symbol)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     period = normalize_period(req.period)
     product = normalize_product(req.product)
 

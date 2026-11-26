@@ -5,14 +5,14 @@ import json
 import math
 import re
 import time
-from typing import Any
+from typing import Any, TypeGuard
 
 from src.agent.loop import _safe_get, _unpack_response
 from src.core.grounding import verify_report
 from src.providers.gateway import FreeTierGateway
 
 
-def _is_finite_num(val: Any) -> bool:
+def _is_finite_num(val: Any) -> TypeGuard[int | float]:
     return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
 
 
@@ -87,14 +87,15 @@ def _build_snapshot(
     fund = fundamentals if isinstance(fundamentals, dict) and not fundamentals.get("error") else {}
     port = portfolio if isinstance(portfolio, dict) else {}
 
-    last_close = summary.get("last_close")
-    if not _is_finite_num(last_close):
-        last_close = daily_summary.get("last_close") or 0.0
-    last_close = round(float(last_close), 2)
+    raw_close = summary.get("last_close")
+    if not _is_finite_num(raw_close):
+        raw_close = daily_summary.get("last_close")
+    last_close = round(float(raw_close) if _is_finite_num(raw_close) else 0.0, 2)
 
-    day_change_pct = daily_summary.get("day_change_pct")
-    if not _is_finite_num(day_change_pct):
-        day_change_pct = summary.get("day_change_pct") or 0.0
+    raw_day_chg = daily_summary.get("day_change_pct")
+    if not _is_finite_num(raw_day_chg):
+        raw_day_chg = summary.get("day_change_pct")
+    day_change_pct = float(raw_day_chg) if _is_finite_num(raw_day_chg) else 0.0
 
     rsi14 = summary.get("latest_rsi14")
     sma20 = summary.get("latest_sma20")
@@ -515,7 +516,12 @@ def evaluate_live_signal(
         "daily_trend": snap["daily_trend"],
         "chart_indicators": snap["chart_indicators"],
     }
-    report_txt = " ".join([tech_agent["summary"], fund_agent["summary"], pm_agent["rationale"], pm_agent["risks"]])
+    report_txt = " ".join([
+        str(tech_agent.get("summary") or ""),
+        str(fund_agent.get("summary") or ""),
+        str(pm_agent.get("rationale") or ""),
+        str(pm_agent.get("risks") or ""),
+    ])
     grounding = verify_report(report_txt, {"metrics": ground_metrics, "audit_log": []})
 
     return {

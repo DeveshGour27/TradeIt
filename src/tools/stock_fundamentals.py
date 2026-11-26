@@ -35,7 +35,11 @@ class StockFundamentalsTool(BaseTool):
 
     def execute(self, symbol="", section="info", **kw):
         import yfinance as yf
-        sym = normalize(symbol)
+        from src.trading.symbols import resolve_bse_alias
+        try:
+            sym = resolve_bse_alias(normalize(symbol))
+        except ValueError as exc:
+            return json.dumps({"error": str(exc)})
         cache_file = CACHE_DIR / f"fund_{sym.replace('^', '_')}_{section}.json"
         if cache_file.exists() and (time.time() - cache_file.stat().st_mtime) < FUND_CACHE_TTL:
             try:
@@ -46,6 +50,9 @@ class StockFundamentalsTool(BaseTool):
             t = yf.Ticker(sym)
             if section == "info":
                 info = t.info or {}
+                if not info.get("sector") and sym.endswith(".BO"):
+                    ns_info = yf.Ticker(sym[:-3] + ".NS").info or {}
+                    info = {**ns_info, **{k: v for k, v in info.items() if v is not None}}
                 out = {k: info.get(k) for k in ["shortName", "sector", "industry", "marketCap", "trailingPE", "forwardPE",
                         "dividendYield", "beta", "fiftyTwoWeekHigh", "fiftyTwoWeekLow", "currentPrice", "targetMeanPrice"]}
             elif section == "financials":

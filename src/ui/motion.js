@@ -20,6 +20,15 @@
         })
       );
     }
+    if (format === "usd") {
+      return (
+        "$" +
+        num.toLocaleString("en-US", {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })
+      );
+    }
     if (format === "signed-inr") {
       const sign = num > 0 ? "+" : num < 0 ? "-" : "";
       return (
@@ -60,13 +69,13 @@
       return;
     }
 
-    const cell = el.closest(".tele-cell");
+    const cell = el.closest(".tele-cell, .kpi-card, .mini-stat, .hero-quote-box");
     if (cell && _currentValues.has(el)) {
       cell.classList.remove("flash-up", "flash-down");
       void cell.offsetWidth;
       if (target > startVal) cell.classList.add("flash-up");
       else if (target < startVal) cell.classList.add("flash-down");
-      setTimeout(() => cell.classList.remove("flash-up", "flash-down"), 800);
+      setTimeout(() => cell.classList.remove("flash-up", "flash-down"), 380);
     }
 
     const startTs = performance.now();
@@ -100,8 +109,8 @@
       p.style.strokeDasharray = `${len}`;
       p.style.strokeDashoffset = `${len}`;
       void p.getBoundingClientRect();
-      const delay = idx * 80;
-      p.style.transition = `stroke-dashoffset 0.9s cubic-bezier(0.16, 1, 0.3, 1) ${delay}ms`;
+      const delay = idx * 60;
+      p.style.transition = `stroke-dashoffset 0.6s cubic-bezier(0.22, 1, 0.36, 1) ${delay}ms`;
       p.style.strokeDashoffset = "0";
     });
   }

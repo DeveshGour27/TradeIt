@@ -19,7 +19,21 @@ class TestNormalize:
         """Test that bare symbols get .NS suffix."""
         assert normalize("RELIANCE") == "RELIANCE.NS"
         assert normalize("TCS") == "TCS.NS"
-        assert normalize("HDFC") == "HDFC.NS"
+        assert normalize("HDFCBANK") == "HDFCBANK.NS"
+
+    def test_delisted_hdfc_guard(self):
+        """Test that delisted HDFC / HDFC.NS raises guided ValueError."""
+        import pytest
+        for bad in ("HDFC", "HDFC.NS", "hdfc.ns", "HDFC.BO"):
+            with pytest.raises(ValueError, match="HDFCBANK"):
+                normalize(bad)
+
+    def test_global_tickers_preserved(self):
+        """Test that known global tickers and commodity/FX tickers preserve their format."""
+        assert normalize("AAPL") == "AAPL"
+        assert normalize("NVDA") == "NVDA"
+        assert normalize("GC=F") == "GC=F"
+        assert normalize("BTC-USD") == "BTC-USD"
 
     def test_bare_symbol_bo(self):
         """Test that 6-digit numbers get .BO suffix (BSE format)."""

@@ -536,3 +536,76 @@ def test_live_signal_endpoint_with_ai_agents_and_fallback(monkeypatch, tmp_path)
     assert fb["verdict"] in ("buy", "sell", "hold")
     assert fb["mode"] == "quantitative_fallback"
     assert len(fb["agents"]) == 3
+
+
+
+def test_delisted_hdfc_migration_and_universal_symbol_search(tmp_path):
+    import sqlite3
+
+    db_path = tmp_path / "legacy_hdfc.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("CREATE TABLE account (id INTEGER PRIMARY KEY, capital REAL, cash REAL)")
+    conn.execute("CREATE TABLE positions (symbol TEXT, qty REAL, avg_price REAL, product TEXT)")
+    conn.execute("CREATE TABLE trades (symbol TEXT, side TEXT, qty REAL, price REAL, product TEXT, fees TEXT, ts TEXT)")
+    conn.execute("CREATE TABLE audit (event TEXT, detail TEXT, ts TEXT)")
+    conn.execute("CREATE TABLE controls (key TEXT PRIMARY KEY, value TEXT)")
+    conn.execute("INSERT INTO account (id, capital, cash) VALUES (1, 1000000.0, 984992.5)")
+    conn.execute("INSERT INTO positions (symbol, qty, avg_price, product) VALUES ('HDFC.NS', 10, 1500.75, 'DELIVERY')")
+    conn.execute("INSERT INTO trades (symbol, side, qty, price, product, fees, ts) VALUES ('HDFC.NS', 'BUY', 10, 1500.75, 'DELIVERY', '{}', '2026-11-25T12:00:00')")
+    conn.commit()
+    conn.close()
+
+    pe = PaperEngine(db_path=db_path)
+    try:
+        assert pe.get_positions() == []
+        assert pe.get_cash() == 1000000.0
+        assert pe.conn.execute("SELECT COUNT(*) FROM trades").fetchone()[0] == 0
+        audit = pe.get_audit_log()
+        assert any(a["event"] == "MIGRATION" for a in audit)
+    finally:
+        pe.conn.close()
+
+    # Idempotent second run
+    pe2 = PaperEngine(db_path=db_path)
+    try:
+        assert pe2.get_cash() == 1000000.0
+    finally:
+        pe2.conn.close()
+
+    client = TestClient(main_mod.app)
+    root = client.get("/")
+    assert root.status_code == 200
+    assert "view-research" in root.text
+    assert "view-trading" in root.text
+    assert "mode-switcher" in root.text
+    assert "symbol-search-dropdown" in root.text
+    assert "active-hero-quote" in root.text
+    assert "hero-live-price" in root.text
+    assert "hero-day-change" in root.text
+    assert "analytical-deck" in root.text
+    assert "deck-pill-slider" in root.text
+    assert "period-pill-slider" in root.text
+    assert "audit-pill-slider" in root.text
+
+    hdfc_search = client.get("/api/symbols/search?q=hdfc&remote=false").json()
+    assert hdfc_search["guidance"] is not None
+    assert "HDFCBANK.NS" in hdfc_search["guidance"]
+    assert any(r["symbol"] == "HDFCBANK.NS" for r in hdfc_search["results"])
+
+    aapl_search = client.get("/api/symbols/search?q=aapl&remote=false").json()
+    assert any(r["symbol"] == "AAPL" for r in aapl_search["results"])
+
+    idx_search = client.get("/api/symbols/search?q=^nsei&remote=false").json()
+    assert any(r["symbol"] == "^NSEI" for r in idx_search["results"])
+
+    bse_search = client.get("/api/symbols/search?q=500325&remote=false").json()
+    assert any("500325" in r["name"] or r["symbol"] == "RELIANCE.BO" for r in bse_search["results"])
+
+    from src.trading.symbols import resolve_bse_alias
+    assert resolve_bse_alias("500180.BO") == "HDFCBANK.BO"
+    assert resolve_bse_alias("500180") == "HDFCBANK.BO"
+    assert resolve_bse_alias("500325.BO") == "RELIANCE.BO"
+
+    bad_mkt = client.get("/api/market?symbol=HDFC.NS").json()
+    assert bad_mkt["source"] == "unavailable"
+    assert "HDFCBANK.NS" in bad_mkt["error"]

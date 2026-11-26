@@ -21,6 +21,7 @@ class PaperEngine:
         self.conn.row_factory = sqlite3.Row
         self._init_tables()
         self._ensure_account()
+        self._migrate_delisted_hdfc()
         row = self.conn.execute("SELECT capital FROM account WHERE id=1").fetchone()
         self.peak_nav = float(row["capital"]) if row and row["capital"] else 1000000.0
         self._sector_cache_ttl = 30 * 24 * 3600
@@ -77,6 +78,41 @@ class PaperEngine:
         if self.conn.execute("SELECT COUNT(*) FROM account").fetchone()[0] == 0:
             self.conn.execute("INSERT INTO account (capital, cash) VALUES (?,?)", (1000000.0, 1000000.0))
             self.conn.commit()
+
+    def _migrate_delisted_hdfc(self):
+        """Idempotently purge legacy delisted HDFC.NS positions/trades and refund cost basis to cash."""
+        delisted = ("HDFC.NS", "HDFC", "HDFC.BO")
+        placeholders = ",".join("?" for _ in delisted)
+        pos_rows = self.conn.execute(
+            f"SELECT symbol, qty, avg_price FROM positions WHERE UPPER(symbol) IN ({placeholders})",
+            delisted,
+        ).fetchall()
+        trade_rows = self.conn.execute(
+            f"SELECT COUNT(*) AS cnt FROM trades WHERE UPPER(symbol) IN ({placeholders})",
+            delisted,
+        ).fetchone()
+        trade_cnt = int(trade_rows["cnt"]) if trade_rows else 0
+        if not pos_rows and trade_cnt == 0:
+            return
+        refund = sum(float(r["qty"] or 0.0) * float(r["avg_price"] or 0.0) for r in pos_rows)
+        with self.conn:
+            self.conn.execute(f"DELETE FROM positions WHERE UPPER(symbol) IN ({placeholders})", delisted)
+            self.conn.execute(f"DELETE FROM trades WHERE UPPER(symbol) IN ({placeholders})", delisted)
+            if refund > 0.0:
+                self.conn.execute("UPDATE account SET cash = cash + ? WHERE id=1", (refund,))
+            self.conn.execute(
+                "INSERT INTO audit (event, detail, ts) VALUES (?,?,?)",
+                (
+                    "MIGRATION",
+                    json.dumps({
+                        "purged_symbols": [r["symbol"] for r in pos_rows] or ["HDFC.NS"],
+                        "removed_trades": trade_cnt,
+                        "refunded_cash": round(refund, 2),
+                        "guidance": "HDFC.NS delisted (merged into HDFCBANK.NS)",
+                    }),
+                    datetime.now().isoformat(),
+                ),
+            )
 
     def get_cash(self):
         return self.conn.execute("SELECT cash FROM account WHERE id=1").fetchone()["cash"]
@@ -144,7 +180,10 @@ class PaperEngine:
         return sector
 
     def place_order(self, symbol, side, qty, price, product="DELIVERY", slippage_bps=5, dp_charge=15.93):
-        symbol = normalize(symbol)
+        try:
+            symbol = normalize(symbol)
+        except ValueError as exc:
+            return {"status": "rejected", "reason": str(exc)}
         side = side.upper()
         if self.is_halted():
             return {"status": "rejected", "reason": "trading halted via /halt kill switch"}
