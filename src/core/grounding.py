@@ -200,9 +200,10 @@ def record_tool_artifacts(run_dir: Path | None, tool_name: str, raw_content: str
 
 
 def merge_artifact_dirs(source_dirs: list[Path | None], dest_dir: Path) -> None:
-    """Merge metrics.json & audit_log.json from worker run dirs into dest_dir/artifacts/."""
+    """Merge metrics.json, audit_log.json, and CSV artifacts from worker run dirs into dest_dir/artifacts/."""
     merged_metrics: dict = _read_json_dict(dest_dir / "artifacts" / "metrics.json")
     merged_audit: list = _read_json_list(dest_dir / "artifacts" / "audit_log.json")
+    copied_csvs: dict[str, str] = {}
     for sdir in source_dirs:
         if not sdir or not sdir.exists():
             continue
@@ -212,13 +213,22 @@ def merge_artifact_dirs(source_dirs: list[Path | None], dest_dir: Path) -> None:
         a = _read_json_list(sdir / "artifacts" / "audit_log.json") or _read_json_list(sdir / "audit_log.json")
         if a:
             merged_audit.extend(a)
-    if merged_metrics or merged_audit:
+        for csv_dir in (sdir / "artifacts", sdir):
+            if csv_dir.exists():
+                for csv_file in csv_dir.glob("*.csv"):
+                    try:
+                        copied_csvs[csv_file.name] = csv_file.read_text()
+                    except Exception:
+                        pass
+    if merged_metrics or merged_audit or copied_csvs:
         art = dest_dir / "artifacts"
         art.mkdir(parents=True, exist_ok=True)
         if merged_metrics:
             (art / "metrics.json").write_text(json.dumps(merged_metrics, indent=2, default=str))
         if merged_audit:
             (art / "audit_log.json").write_text(json.dumps(merged_audit, indent=2, default=str))
+        for fname, content in copied_csvs.items():
+            (art / fname).write_text(content)
 
 
 def verify_report(report: str, artifacts: dict) -> dict:

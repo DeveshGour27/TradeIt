@@ -69,8 +69,26 @@ def resume_from_checkpoint(run_dir: Path, worker_names: List[str]) -> Tuple[bool
     return all_done, completed
 
 
+def _extract_manifest_verdict(text: str) -> str:
+    import re
+    m = re.search(
+        r'(?:["\']?(?:recommendation|verdict)["\']?\*{0,2}\s*[:=-]\s*\*{0,2}["\']?)(buy|sell|hold)\b',
+        text or "",
+        re.IGNORECASE,
+    )
+    if m:
+        return m.group(1).lower()
+    vr_lower = (text or "").lower()
+    if "buy" in vr_lower and "sell" not in vr_lower:
+        return "buy"
+    if "sell" in vr_lower and "buy" not in vr_lower:
+        return "sell"
+    return "hold"
+
+
 def build_swarm_manifest(run_dir: Path, preset: str, target: str,
-                         market: str, roles: List[str], status: str = "completed") -> None:
+                         market: str, roles: List[str], status: str = "completed",
+                         verdict: str | None = None) -> None:
     """Write a unified swarm_manifest.json after the swarm completes.
 
     Contains: preset, target, market, role list, verdict, pm_report,
@@ -79,18 +97,13 @@ def build_swarm_manifest(run_dir: Path, preset: str, target: str,
 
     # Try to get PM report and verdict from base answer.md first
     pm_report = ""
-    verdict = "hold"
+    resolved_verdict = verdict or "hold"
     # Check base answer.md (written by _synthesize_pm)
     base_am = run_dir / "answer.md"
     if base_am.exists():
         pm_report = base_am.read_text()
-        vr_lower = pm_report.lower()
-        if "buy" in vr_lower and "sell" not in vr_lower:
-            verdict = "buy"
-        elif "sell" in vr_lower and "buy" not in vr_lower:
-            verdict = "sell"
-        else:
-            verdict = "hold"
+        if verdict is None:
+            resolved_verdict = _extract_manifest_verdict(pm_report)
     else:
         # Fallback: check last role's directory
         for role in roles:
@@ -99,13 +112,8 @@ def build_swarm_manifest(run_dir: Path, preset: str, target: str,
                 am_path = role_dir / "answer.md"
                 if am_path.exists():
                     pm_report = am_path.read_text()
-                    vr_lower = pm_report.lower()
-                    if "buy" in vr_lower and "sell" not in vr_lower:
-                        verdict = "buy"
-                    elif "sell" in vr_lower and "buy" not in vr_lower:
-                        verdict = "sell"
-                    else:
-                        verdict = "hold"
+                    if verdict is None:
+                        resolved_verdict = _extract_manifest_verdict(pm_report)
 
     manifest = {
         "preset": preset,
@@ -113,7 +121,7 @@ def build_swarm_manifest(run_dir: Path, preset: str, target: str,
         "market": market,
         "roles": roles,
         "status": status,
-        "verdict": verdict,
+        "verdict": resolved_verdict,
         "pm_report": pm_report,
         "completed": time.time(),
     }

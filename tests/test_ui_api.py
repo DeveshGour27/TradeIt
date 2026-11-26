@@ -388,3 +388,151 @@ def test_stock_fundamentals_handles_timestamp_columns(monkeypatch, tmp_path):
     assert bs["columns"] == ["2026-03-31", "2025-03-31"]
     assert bs["data"]["2026-03-31"]["Total Debt"] == 1000.0
     assert bs["data"]["2025-03-31"]["Cash"] is None
+
+
+def test_stale_cache_refreshes_live_prices_and_1d_ui_controls(monkeypatch, tmp_path):
+    import json
+    import os
+    import time
+
+    stale_file = tmp_path / "stale_reliance.json"
+    stale_file.write_text(json.dumps({
+        "symbol": "RELIANCE.NS",
+        "period": "1mo",
+        "interval": "1d",
+        "bars": [{"date": "2026-11-25", "open": 1360.0, "high": 1390.0, "low": 1355.0, "close": 1373.9, "volume": 1000}],
+    }))
+    old_ts = time.time() - 7200
+    os.utime(stale_file, (old_ts, old_ts))
+
+    monkeypatch.setattr(ws_mod, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(
+        ws_mod,
+        "fetch_market_payload",
+        lambda symbol, period="5d", interval="1d", refresh=False: {
+            "symbol": "RELIANCE.NS",
+            "summary": {"last_close": 1382.5},
+        },
+    )
+    prices = ws_mod._latest_cached_prices(["RELIANCE.NS"])
+    assert prices["RELIANCE.NS"] == 1382.5
+
+    client = TestClient(main_mod.app)
+    root = client.get("/")
+    assert root.status_code == 200
+    assert "no-store" in root.headers.get("cache-control", "")
+    assert "btn-refresh-market" in root.text
+    assert 'data-period="1d" data-interval="5m"' in root.text
+
+    models_resp = client.get("/v1/models")
+    assert models_resp.status_code == 200
+    assert models_resp.json()["object"] == "list"
+    assert len(models_resp.json()["data"]) >= 1
+
+    monkeypatch.setattr(
+        ws_mod,
+        "fetch_market_payload",
+        lambda symbol, period="6mo", interval="1d", refresh=False: {
+            "symbol": symbol, "period": period, "interval": interval, "bars": [], "summary": {}
+        },
+    )
+    mkt_1d = client.get("/api/market?symbol=RELIANCE.NS&period=1d")
+    assert mkt_1d.status_code == 200
+    assert mkt_1d.json()["interval"] == "5m"
+
+
+def test_live_signal_endpoint_with_ai_agents_and_fallback(monkeypatch, tmp_path):
+    import json
+    from src.swarm import live_signal as ls_mod
+
+    tmp_db = tmp_path / "live_sig.db"
+    monkeypatch.setattr(ws_mod, "PaperEngine", lambda: PaperEngine(db_path=tmp_db))
+    monkeypatch.setattr(
+        ws_mod,
+        "fetch_market_payload",
+        lambda symbol, period="1d", interval="5m", refresh=True: {
+            "symbol": "RELIANCE.NS",
+            "period": period,
+            "interval": interval,
+            "source": "yfinance",
+            "end_date": "2026-11-26 11:20",
+            "bars": [
+                {"date": "2026-11-26 11:10", "open": 1370.0, "high": 1374.0, "low": 1369.0, "close": 1373.0, "volume": 10000},
+                {"date": "2026-11-26 11:15", "open": 1373.0, "high": 1378.0, "low": 1372.0, "close": 1377.5, "volume": 12000},
+            ],
+            "summary": {
+                "last_close": 1377.5,
+                "prev_close": 1373.9,
+                "day_change": 3.6,
+                "day_change_pct": 0.26,
+                "period_change_pct": 1.15,
+                "period_high": 1378.0,
+                "period_low": 1369.0,
+                "latest_rsi14": 61.5,
+                "latest_sma20": 1371.0,
+                "latest_sma50": 1365.0,
+                "avg_volume": 11000,
+                "last_volume": 12000,
+            },
+        },
+    )
+
+    class FakeLiveAiGateway:
+        providers = []
+
+        def chat(self, messages, tools=None, stream=False, **kw):
+            sys_txt = messages[0]["content"]
+            if "Portfolio Manager" in sys_txt:
+                payload = {
+                    "verdict": "buy",
+                    "confidence": 78,
+                    "stop_loss": 1369.0,
+                    "target_price": 1378.0,
+                    "suggested_qty": 72,
+                    "rationale": "Both agents bullish at 1377.5 above SMA20 1371.0.",
+                    "risks": "Watch 1369.0 support.",
+                }
+            elif "Technical" in sys_txt:
+                payload = {"stance": "buy", "score": 68, "summary": "Price 1377.5 above SMA20 1371.0 with RSI 61.5."}
+            else:
+                payload = {"stance": "buy", "score": 55, "summary": "Target 1610.0 offers upside within 10% cap."}
+            return {
+                "choices": [{"message": {"content": json.dumps(payload), "tool_calls": []}}],
+                "model": "test-live-ai",
+            }
+
+    monkeypatch.setattr(ls_mod, "FreeTierGateway", lambda **kw: FakeLiveAiGateway())
+    # Set fake provider with key so FreeTierGateway check passes in evaluate_live_signal
+    FakeLiveAiGateway.providers = [type("P", (), {"api_key": "k"})()]
+
+    client = TestClient(main_mod.app)
+    root = client.get("/")
+    assert "live-signal-panel" in root.text
+    assert "btn-live-signal" in root.text
+    assert "btn-collapse-dock" in root.text
+    assert "btn-expand-dock" in root.text
+    assert "bt-benchmark-toggle" in root.text
+    assert "verdict-metrics-strip" in root.text
+    assert "btn-ask-react" in root.text
+    assert "ticket-balance-strip" in root.text
+    assert "ticket-calc-card" in root.text
+    assert "ticket-cash-val" in root.text
+    assert "calc-result-val" in root.text
+
+    resp = client.post("/api/live-signal", json={"symbol": "RELIANCE.NS", "period": "1d", "interval": "5m"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["verdict"] == "buy"
+    assert data["mode"] == "live_ai"
+    assert data["confidence"] == 78
+    assert len(data["agents"]) == 3
+    assert data["grounding"]["verified"] is True
+
+    # Also verify quantitative fallback works cleanly when no AI keys exist
+    fb = ls_mod.evaluate_live_signal(
+        market_payload=ws_mod.fetch_market_payload("RELIANCE.NS"),
+        gateway=None,
+    )
+    assert fb["verdict"] in ("buy", "sell", "hold")
+    assert fb["mode"] == "quantitative_fallback"
+    assert len(fb["agents"]) == 3

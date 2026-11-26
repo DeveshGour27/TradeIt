@@ -19,15 +19,28 @@
     const min = Math.min(...values);
     const max = Math.max(...values);
     const span = max - min || 1;
+    const yFor = (v) => h - 3 - ((v - min) / span) * (h - 6);
     const pts = values
       .map((v, i) => {
         const x = (i / (values.length - 1)) * w;
-        const y = h - 3 - ((v - min) / span) * (h - 6);
+        const y = yFor(v);
         return `${x.toFixed(1)},${y.toFixed(1)}`;
       })
       .join(" ");
     svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
     svg.setAttribute("preserveAspectRatio", "none");
+    const baseY = yFor(values[0]);
+    svg.appendChild(
+      svgEl("line", {
+        x1: "0",
+        y1: baseY.toFixed(1),
+        x2: String(w),
+        y2: baseY.toFixed(1),
+        stroke: "#c9d2cb",
+        "stroke-width": "1",
+        "stroke-dasharray": "3 3",
+      })
+    );
     svg.appendChild(
       svgEl("polyline", {
         points: pts,
@@ -173,7 +186,7 @@
           y: bodyTop.toFixed(1),
           width: candleW.toFixed(1),
           height: bodyH.toFixed(1),
-          fill: up ? "#ffffff" : color,
+          fill: color,
           stroke: color,
           "stroke-width": "1.2",
           class: "candle-anim",
@@ -222,7 +235,8 @@
         "font-family": "IBM Plex Mono, monospace",
         "font-size": "10",
       });
-      t.textContent = String(bars[idx].date || "").slice(0, 10);
+      const dt = String(bars[idx].date || "");
+      t.textContent = dt.length > 10 ? dt.slice(5, 16) : dt.slice(0, 10);
       svg.appendChild(t);
     });
 
@@ -285,7 +299,7 @@
     if (window.TradeItMotion) window.TradeItMotion.animateSvgPaths(svg);
   }
 
-  function renderEquityChart(svg, equityRows) {
+  function renderEquityChart(svg, equityRows, benchmarkEquities = null) {
     if (!svg) return;
     svg.innerHTML = "";
     const W = Math.max(420, Math.round(svg.clientWidth || 700));
@@ -321,8 +335,12 @@
 
     const equities = cleanRows.map((r) => Number(r.equity));
     const drawdowns = cleanRows.map((r) => (Number.isFinite(Number(r.drawdown_pct)) ? Number(r.drawdown_pct) : 0));
-    const eMin = Math.min(...equities);
-    const eMax = Math.max(...equities);
+    const bench = Array.isArray(benchmarkEquities) && benchmarkEquities.length === equities.length
+      ? benchmarkEquities.map(Number).filter(Number.isFinite)
+      : null;
+    const allVals = bench && bench.length === equities.length ? [...equities, ...bench] : equities;
+    const eMin = Math.min(...allVals);
+    const eMax = Math.max(...allVals);
     const eSpan = eMax - eMin || 1;
     const ddMax = Math.max(...drawdowns, 1);
 
@@ -377,6 +395,29 @@
         "data-draw-path": "1",
       })
     );
+
+    if (bench && bench.length === equities.length) {
+      const benchPts = bench.map((v, i) => `${xFor(i).toFixed(1)},${yEq(v).toFixed(1)}`);
+      svg.appendChild(
+        svgEl("polyline", {
+          points: benchPts.join(" "),
+          fill: "none",
+          stroke: "#7d5616",
+          "stroke-width": "1.6",
+          "stroke-dasharray": "5 4",
+        })
+      );
+      const bRet = bench[0] ? ((bench[bench.length - 1] / bench[0] - 1) * 100).toFixed(2) : "0.00";
+      const legend = svgEl("text", {
+        x: padL + 6,
+        y: padT + 12,
+        fill: "#7d5616",
+        "font-family": "IBM Plex Mono, monospace",
+        "font-size": "10",
+      });
+      legend.textContent = `--- Buy & Hold (${Number(bRet) >= 0 ? "+" : ""}${bRet}%)`;
+      svg.appendChild(legend);
+    }
 
     // Drawdown trough subplot
     svg.appendChild(svgEl("line", { x1: padL, y1: ddTop, x2: W - padR, y2: ddTop, stroke: "#d9e0d9" }));

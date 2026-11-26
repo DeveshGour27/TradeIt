@@ -6,6 +6,7 @@
   const state = {
     symbol: "RELIANCE.NS",
     period: "6mo",
+    interval: "1d",
     side: "BUY",
     product: "DELIVERY",
     lastClosePrice: 0,
@@ -14,12 +15,22 @@
     halted: false,
     swarmRunning: false,
     swarmPollTimer: null,
+    liveRefreshTimer: null,
     auditFilter: "ALL",
     auditEntries: [],
     chatHistory: [],
     lastChatRunId: null,
     selectedRunId: null,
     selectedSwarmRunId: null,
+    lastLiveSignal: null,
+    liveSignalPending: false,
+    portfolio: null,
+    lastNetCashImpact: 0,
+    haltArmed: false,
+    haltArmTimer: null,
+    dockCollapsed: false,
+    currentBtDetail: null,
+    btBenchmarkCache: {},
   };
 
   async function api(url, opts) {
@@ -29,6 +40,22 @@
       throw new Error(`${res.status}: ${text}`);
     }
     return res.json();
+  }
+
+  function isNseLiveSession(now = new Date()) {
+    const istParts = new Intl.DateTimeFormat("en-US", {
+      timeZone: "Asia/Kolkata",
+      weekday: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).formatToParts(now);
+    const wd = istParts.find((p) => p.type === "weekday")?.value || "Mon";
+    const hh = Number(istParts.find((p) => p.type === "hour")?.value || 0);
+    const mm = Number(istParts.find((p) => p.type === "minute")?.value || 0);
+    const mins = hh * 60 + mm;
+    const isWeekday = !["Sat", "Sun"].includes(wd);
+    return isWeekday && mins >= 9 * 60 + 15 && mins <= 15 * 60 + 35;
   }
 
   function updateIstClock() {
@@ -43,19 +70,7 @@
       minute: "2-digit",
     });
     clockEl.textContent = `IST ${istStr}`;
-    const istParts = new Intl.DateTimeFormat("en-US", {
-      timeZone: "Asia/Kolkata",
-      weekday: "short",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    }).formatToParts(now);
-    const wd = istParts.find((p) => p.type === "weekday")?.value || "Mon";
-    const hh = Number(istParts.find((p) => p.type === "hour")?.value || 0);
-    const mm = Number(istParts.find((p) => p.type === "minute")?.value || 0);
-    const mins = hh * 60 + mm;
-    const isWeekday = !["Sat", "Sun"].includes(wd);
-    const open = isWeekday && mins >= 9 * 60 + 15 && mins <= 15 * 60 + 30;
+    const open = isNseLiveSession(now);
     if (state.halted) {
       sessEl.textContent = "HALTED";
     } else {
@@ -65,6 +80,13 @@
 
   function applyHaltUi(halted) {
     state.halted = Boolean(halted);
+    if (state.halted) {
+      state.haltArmed = false;
+      if (state.haltArmTimer) {
+        clearTimeout(state.haltArmTimer);
+        state.haltArmTimer = null;
+      }
+    }
     const btn = document.getElementById("btn-halt-toggle");
     const lbl = document.getElementById("halt-btn-label");
     const dot = document.getElementById("system-pulse-dot");
@@ -73,8 +95,9 @@
 
     if (btn && lbl) {
       btn.classList.toggle("is-halted", state.halted);
+      btn.classList.toggle("is-armed", !state.halted && state.haltArmed);
       btn.setAttribute("aria-pressed", state.halted ? "true" : "false");
-      lbl.textContent = state.halted ? "Resume" : "Halt";
+      lbl.textContent = state.halted ? "Resume" : state.haltArmed ? "Confirm Halt?" : "Halt";
     }
     if (dot) dot.classList.toggle("halted", state.halted);
     if (banner) banner.classList.toggle("visible", state.halted);
@@ -83,6 +106,21 @@
   }
 
   async function toggleHalt(forceResume = false) {
+    if (!state.halted && !forceResume && !state.haltArmed) {
+      state.haltArmed = true;
+      applyHaltUi(false);
+      if (state.haltArmTimer) clearTimeout(state.haltArmTimer);
+      state.haltArmTimer = setTimeout(() => {
+        state.haltArmed = false;
+        applyHaltUi(state.halted);
+      }, 4000);
+      return;
+    }
+    state.haltArmed = false;
+    if (state.haltArmTimer) {
+      clearTimeout(state.haltArmTimer);
+      state.haltArmTimer = null;
+    }
     try {
       const endpoint = state.halted || forceResume ? "/resume" : "/halt";
       const data = await api(endpoint, { method: "POST" });
@@ -99,6 +137,8 @@
   async function loadPortfolio() {
     try {
       const p = await api("/api/portfolio");
+      state.portfolio = p;
+      updateTicketHoldingContext();
       applyHaltUi(p.halted);
       M.animateValue(document.getElementById("tele-nav"), p.total_nav, { format: "inr" });
       M.animateValue(document.getElementById("tele-cash"), p.cash, { format: "inr" });
@@ -131,6 +171,76 @@
       renderPositionsTable(p.positions || []);
     } catch (err) {
       console.error("Failed loading portfolio", err);
+    }
+  }
+
+  function updateTicketHoldingContext() {
+    const p = state.portfolio;
+    const sym = (document.getElementById("order-symbol")?.value || state.symbol || "").trim().toUpperCase();
+    const cashEl = document.getElementById("ticket-cash-val");
+    const holdEl = document.getElementById("ticket-holding-val");
+    const pillEl = document.getElementById("ticket-pos-pill");
+    const estEl = document.getElementById("ticket-est-val");
+    const estLabelEl = document.getElementById("ticket-est-label");
+
+    if (!p) return;
+    const cash = Number(p.cash || 0);
+    if (cashEl) cashEl.textContent = `₹${cash.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+    const pos = (p.positions || []).find((x) => x.symbol === sym || x.symbol.replace(/\.NS$/, "") === sym.replace(/\.NS$/, ""));
+    const holdingQty = pos ? Number(pos.qty || 0) : 0;
+    const avgPrice = pos ? Number(pos.avg_price || 0) : 0;
+
+    if (holdEl) {
+      if (holdingQty > 0) {
+        holdEl.innerHTML = `<strong style="color:var(--green-ink);">${holdingQty} shares</strong> · Avg ₹${avgPrice.toFixed(2)}`;
+      } else {
+        holdEl.textContent = "0 shares (No position)";
+      }
+    }
+    if (pillEl) {
+      pillEl.textContent = holdingQty > 0 ? `Holding: ${holdingQty} shares` : "Holding: 0 shares";
+      pillEl.className = holdingQty > 0 ? "tag green" : "tag";
+    }
+
+    const impact = Number(state.lastNetCashImpact || 0);
+    const isBuy = state.side === "BUY";
+    if (estEl && estLabelEl) {
+      if (isBuy) {
+        estLabelEl.textContent = "EST. CASH AFTER BUY (DEBIT)";
+        const estCash = cash - impact;
+        estEl.textContent = `₹${Math.max(0, estCash).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+        estEl.style.color = estCash < 0 ? "var(--clay-ink)" : "var(--ink-primary)";
+      } else {
+        estLabelEl.textContent = "EST. CASH AFTER SELL (CREDIT)";
+        const estCash = cash + impact;
+        estEl.textContent = `₹${estCash.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+        estEl.style.color = "var(--green-ink)";
+      }
+    }
+
+    const submitBtn = document.getElementById("btn-submit-order");
+    const submitLabel = document.getElementById("btn-submit-label");
+    const qtyInput = document.getElementById("order-qty");
+    const orderQty = Math.max(1, Number(qtyInput?.value || 1));
+
+    if (submitBtn && submitLabel) {
+      if (isBuy) {
+        submitBtn.className = "btn btn-primary";
+        submitLabel.textContent = `Buy ${orderQty} ${sym} · Net ₹${M.formatNumber(impact || 0, "plain")}`;
+        submitBtn.disabled = false;
+      } else {
+        submitBtn.className = "btn btn-clay";
+        if (holdingQty < orderQty) {
+          submitLabel.textContent = holdingQty === 0
+            ? `Cannot Sell ${orderQty} ${sym} (Holdings: 0)`
+            : `Sell ${orderQty} ${sym} (Exceeds Holding: ${holdingQty})`;
+          submitBtn.disabled = holdingQty === 0;
+        } else {
+          submitLabel.textContent = `Sell ${orderQty} ${sym} · Credit +₹${M.formatNumber(impact || 0, "plain")}`;
+          submitBtn.disabled = false;
+        }
+      }
     }
   }
 
@@ -167,14 +277,17 @@
   // -----------------------------------------------------------------------
   // 01 / TERMINAL: WATCHLIST, CANDLESTICKS, FEE PREVIEW, ORDER EXECUTION
   // -----------------------------------------------------------------------
-  async function loadWatchlist() {
+  async function loadWatchlist(forceRefresh = false) {
     try {
-      const data = await api("/api/watchlist");
+      const qs = forceRefresh ? "?refresh=true" : "";
+      const data = await api(`/api/watchlist${qs}`);
       const strip = document.getElementById("watchlist-strip");
       if (!strip) return;
       strip.innerHTML = (data.watchlist || [])
         .map((w) => {
           const up = Number(w.day_change_pct) >= 0;
+          const pPct = Number(w.period_change_pct || 0);
+          const pUp = pPct >= 0;
           const active = w.symbol === state.symbol;
           const dtTag = w.last_date ? w.last_date.slice(5) : "";
           return `
@@ -185,7 +298,11 @@
               </div>
               <div class="watch-price-row">
                 <span class="watch-price">₹${Number(w.last_close).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span>
-                <span class="panel-meta">${dtTag ? `${dtTag} · ` : ""}RSI ${w.rsi14 ?? "--"}</span>
+                <span class="panel-meta">${dtTag ? `${dtTag} · ` : ""}1D RSI ${w.rsi14 ?? "--"}</span>
+              </div>
+              <div class="watch-spark-head">
+                <span>20D trend</span>
+                <span style="color:${pUp ? "var(--green-ink)" : "var(--clay-ink)"}; font-weight:600;">${pUp ? "+" : ""}${pPct.toFixed(2)}%</span>
               </div>
               <svg class="watch-spark" data-spark-sym="${w.symbol}"></svg>
             </button>
@@ -217,10 +334,14 @@
     document.getElementById("swarm-target").value = state.symbol;
     document.getElementById("ask-sym-label").textContent = state.symbol;
 
+    updateTicketHoldingContext();
     document.querySelectorAll(".watch-card").forEach((c) => {
       c.classList.toggle("active", c.getAttribute("data-watch-sym") === state.symbol);
     });
-    await loadMarket(state.symbol, state.period);
+    await loadMarket(state.symbol, state.period, state.interval, true);
+    if (document.getElementById("ls-auto-sync")?.checked) {
+      loadLiveSignal(false);
+    }
   }
 
   function formatInrCompact(val) {
@@ -246,13 +367,21 @@
       Number.isFinite(Number(f.targetMeanPrice)) ? `₹${Number(f.targetMeanPrice).toFixed(2)}` : "--";
   }
 
-  async function loadMarket(symbol, period) {
+  async function loadMarket(symbol, period, interval = state.interval || "1d", forceRefresh = true) {
     try {
+      const refreshQs = forceRefresh ? "&refresh=true" : "";
       const data = await api(
-        `/api/market?symbol=${encodeURIComponent(symbol)}&period=${encodeURIComponent(period)}&include_fundamentals=true`
+        `/api/market?symbol=${encodeURIComponent(symbol)}&period=${encodeURIComponent(period)}&interval=${encodeURIComponent(interval)}${refreshQs}&include_fundamentals=true`
       );
       state.symbol = data.symbol || symbol;
-      document.getElementById("market-source-tag").textContent = `source: ${data.source || "--"}`;
+      const tsStr = new Date().toLocaleTimeString("en-IN", {
+        timeZone: "Asia/Kolkata",
+        hour12: false,
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      });
+      document.getElementById("market-source-tag").textContent = `source: ${data.source || "--"} · ${tsStr}`;
       document.getElementById("ro-sym").textContent = state.symbol;
       document.getElementById("ask-sym-label").textContent = state.symbol;
 
@@ -261,7 +390,7 @@
         state.lastClosePrice = Number(s.last_close);
         M.animateValue(document.getElementById("stat-close"), s.last_close, { format: "inr" });
         const orderPx = document.getElementById("order-price");
-        if (orderPx) orderPx.value = Number(s.last_close).toFixed(2);
+        if (orderPx && document.activeElement !== orderPx) orderPx.value = Number(s.last_close).toFixed(2);
       } else {
         state.lastClosePrice = 0;
         document.getElementById("stat-close").textContent = "--";
@@ -299,9 +428,9 @@
   }
 
   async function refreshFeePreview() {
-    const sym = document.getElementById("order-symbol").value || state.symbol;
-    const qty = Math.max(1, Number(document.getElementById("order-qty").value || 1));
-    const price = Math.max(0, Number(document.getElementById("order-price").value || 0));
+    const sym = (document.getElementById("order-symbol")?.value || state.symbol || "").trim().toUpperCase();
+    const qty = Math.max(1, Number(document.getElementById("order-qty")?.value || 1));
+    const price = Math.max(0, Number(document.getElementById("order-price")?.value || 0));
     try {
       const res = await api("/api/fee-preview", {
         method: "POST",
@@ -316,8 +445,14 @@
       });
       const f = res.fees || {};
       const total = Math.max(0.01, Number(f.total || 0));
-      document.getElementById("fee-turnover").textContent = M.formatNumber(res.turnover, "inr");
-      document.getElementById("fee-total-preview").textContent = M.formatNumber(f.total || 0, "inr");
+      state.lastNetCashImpact = Number(res.net_cash_impact || 0);
+
+      const isBuy = state.side === "BUY";
+      const turnoverEl = document.getElementById("fee-turnover");
+      if (turnoverEl) turnoverEl.textContent = M.formatNumber(res.turnover, "inr");
+      const totalPrevEl = document.getElementById("fee-total-preview");
+      if (totalPrevEl) totalPrevEl.textContent = M.formatNumber(f.total || 0, "inr");
+
       document.getElementById("f-brok").textContent = M.formatNumber(f.brokerage || 0, "inr");
       document.getElementById("f-stt").textContent = M.formatNumber(f.stt || 0, "inr");
       document.getElementById("f-stamp").textContent = M.formatNumber(f.stamp_duty || 0, "inr");
@@ -325,7 +460,43 @@
       document.getElementById("f-exch").textContent = M.formatNumber((f.exchange_charge || 0) + (f.sebi_fee || 0), "inr");
       document.getElementById("f-gst").textContent = M.formatNumber(f.gst || 0, "inr");
       document.getElementById("f-slip").textContent = M.formatNumber(f.slippage || 0, "inr");
-      document.getElementById("f-impact").textContent = M.formatNumber(res.net_cash_impact || 0, "inr");
+
+      const impactLabel = document.getElementById("f-impact-label");
+      if (impactLabel) {
+        impactLabel.textContent = isBuy ? "Net Cash Impact (Debited)" : "Net Cash Added to Portfolio";
+      }
+      const impactEl = document.getElementById("f-impact");
+      if (impactEl) {
+        impactEl.textContent = `${isBuy ? "-" : "+"}₹${M.formatNumber(res.net_cash_impact || 0, "plain")}`;
+        impactEl.style.color = isBuy ? "var(--clay-ink)" : "var(--green-ink)";
+      }
+
+      // Explicit Cash Flow Calculation Box
+      const calcTurnover = document.getElementById("calc-turnover");
+      if (calcTurnover) {
+        calcTurnover.textContent = `₹${Number(res.turnover || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`;
+      }
+      const calcSlipLabel = document.getElementById("calc-slip-label");
+      if (calcSlipLabel) {
+        calcSlipLabel.textContent = isBuy ? "+ Slippage (5 bps):" : "- Slippage (5 bps):";
+      }
+      const calcSlip = document.getElementById("calc-slip");
+      if (calcSlip) {
+        calcSlip.textContent = `${isBuy ? "+" : "-"}₹${Number(f.slippage || 0).toFixed(2)}`;
+      }
+      const calcFees = document.getElementById("calc-fees");
+      if (calcFees) {
+        calcFees.textContent = `${isBuy ? "+" : "-"}₹${Number(f.total || 0).toFixed(2)}`;
+      }
+      const calcResLabel = document.getElementById("calc-result-label");
+      if (calcResLabel) {
+        calcResLabel.textContent = isBuy ? "Total Cash Required (Debit):" : "Net Cash Added to Portfolio:";
+      }
+      const calcResVal = document.getElementById("calc-result-val");
+      if (calcResVal) {
+        calcResVal.textContent = `${isBuy ? "-" : "+"}₹${Number(res.net_cash_impact || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`;
+        calcResVal.style.color = isBuy ? "var(--clay-ink)" : "var(--green-ink)";
+      }
 
       document.getElementById("seg-stt").style.width = `${((f.stt || 0) / total) * 100}%`;
       document.getElementById("seg-slip").style.width = `${((f.slippage || 0) / total) * 100}%`;
@@ -333,6 +504,8 @@
       document.getElementById("seg-stamp").style.width = `${((f.stamp_duty || 0) / total) * 100}%`;
       const other = (f.brokerage || 0) + (f.exchange_charge || 0) + (f.sebi_fee || 0) + (f.gst || 0);
       document.getElementById("seg-other").style.width = `${(other / total) * 100}%`;
+
+      updateTicketHoldingContext();
     } catch {
       document.getElementById("fee-total-preview").textContent = "--";
     }
@@ -340,9 +513,12 @@
 
   async function submitPaperOrder() {
     const fb = document.getElementById("order-feedback");
-    const sym = document.getElementById("order-symbol").value || state.symbol;
-    const qty = Math.max(1, Number(document.getElementById("order-qty").value || 1));
-    const price = Math.max(0, Number(document.getElementById("order-price").value || 0));
+    const sym = (document.getElementById("order-symbol")?.value || state.symbol || "").trim().toUpperCase();
+    const qty = Math.max(1, Number(document.getElementById("order-qty")?.value || 1));
+    const price = Math.max(0, Number(document.getElementById("order-price")?.value || 0));
+    const submitBtn = document.getElementById("btn-submit-order");
+    if (submitBtn) submitBtn.disabled = true;
+
     try {
       const res = await api("/api/paper-order", {
         method: "POST",
@@ -357,16 +533,52 @@
       });
       fb.classList.remove("ok", "err");
       fb.classList.add("visible", res.status === "filled" ? "ok" : "err");
+
       if (res.status === "filled") {
-        fb.textContent = `FILLED: ${res.side} ${res.qty} ${res.symbol} @ ₹${res.exec_price} (${res.product}) · Fees ₹${res.total_fees}`;
+        const isSell = res.side === "SELL";
+        const netCashImpact = isSell
+          ? res.qty * res.exec_price - res.total_fees
+          : res.qty * res.exec_price + res.total_fees;
+        const timeStr = new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+        fb.innerHTML = `
+          <div class="order-receipt">
+            <div class="receipt-head">
+              <span class="receipt-badge ${isSell ? "sell" : "buy"}">${res.side} FILLED</span>
+              <span class="mono">${timeStr} IST</span>
+            </div>
+            <div class="receipt-body">
+              <div class="receipt-main">
+                <strong>${res.qty} ${res.symbol}</strong> @ ₹${res.exec_price.toLocaleString("en-IN", { minimumFractionDigits: 2 })} (${res.product})
+              </div>
+              <div class="receipt-cash-impact">
+                <span>${isSell ? "Cash Added to Portfolio:" : "Cash Debited from Portfolio:"}</span>
+                <strong style="color:${isSell ? "var(--green-ink)" : "var(--clay-ink)"}; font-size:1.02rem;">
+                  ${isSell ? "+" : "-"}₹${netCashImpact.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </strong>
+              </div>
+              <div class="receipt-meta">
+                <span>New Available Cash: <strong>₹${Number(res.cash).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</strong></span>
+                <span>· Fees: ₹${res.total_fees.toFixed(2)}</span>
+              </div>
+            </div>
+          </div>
+        `;
         await Promise.all([loadPortfolio(), loadLedger()]);
+        updateTicketHoldingContext();
       } else {
-        fb.textContent = `REJECTED: ${res.reason || "Order failed"}`;
+        fb.innerHTML = `
+          <div class="order-reject">
+            <strong>ORDER REJECTED:</strong> ${res.reason || "Order failed risk checks"}
+          </div>
+        `;
       }
     } catch (err) {
       fb.classList.remove("ok");
       fb.classList.add("visible", "err");
-      fb.textContent = `ERROR: ${err.message}`;
+      fb.innerHTML = `<div class="order-reject"><strong>ERROR:</strong> ${err.message}</div>`;
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
     }
   }
 
@@ -391,6 +603,69 @@
     document.getElementById("bt-code-pane").textContent = "# No strategy.py artifact recorded";
   }
 
+  function formatRunChipTime(runId, ts) {
+    if (ts && Number.isFinite(Number(ts))) {
+      return new Date(Number(ts) * 1000).toLocaleTimeString("en-IN", {
+        timeZone: "Asia/Kolkata",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: true,
+      });
+    }
+    const m = String(runId || "").match(/^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})/);
+    if (m) {
+      const hh = Number(m[4]);
+      const mm = m[5];
+      const ap = hh >= 12 ? "PM" : "AM";
+      const h12 = ((hh + 11) % 12) + 1;
+      return `${String(h12).padStart(2, "0")}:${mm} ${ap}`;
+    }
+    return String(runId || "").slice(0, 10);
+  }
+
+  async function renderBacktestEquityWithBenchmark(detail) {
+    const svg = document.getElementById("equity-svg");
+    const equity = detail?.equity || [];
+    const showBench = Boolean(document.getElementById("bt-benchmark-toggle")?.checked);
+    const m = detail?.metrics || {};
+    if (!showBench || !equity.length || !m.symbol) {
+      C.renderEquityChart(svg, equity, null);
+      return;
+    }
+    try {
+      const period = m.period || "1y";
+      const cacheKey = `${m.symbol}:${period}`;
+      let bars = state.btBenchmarkCache[cacheKey];
+      if (!bars) {
+        const mkt = await api(`/api/market?symbol=${encodeURIComponent(m.symbol)}&period=${encodeURIComponent(period)}&interval=1d`);
+        bars = mkt.bars || [];
+        state.btBenchmarkCache[cacheKey] = bars;
+      }
+      if (!bars.length) {
+        C.renderEquityChart(svg, equity, null);
+        return;
+      }
+      const startEq = Number(equity[0].equity || 100000);
+      const byDate = {};
+      bars.forEach((b) => { byDate[String(b.date || "").slice(0, 10)] = Number(b.close); });
+      const matched = equity.map((r) => byDate[String(r.date || "").slice(0, 10)]);
+      let series = null;
+      if (matched.every((v) => Number.isFinite(v) && v > 0)) {
+        const basePx = matched[0];
+        series = matched.map((v) => startEq * (v / basePx));
+      } else {
+        const slice = bars.slice(-equity.length);
+        if (slice.length === equity.length && Number(slice[0].close) > 0) {
+          const basePx = Number(slice[0].close);
+          series = slice.map((b) => startEq * (Number(b.close) / basePx));
+        }
+      }
+      C.renderEquityChart(svg, equity, series);
+    } catch {
+      C.renderEquityChart(svg, equity, null);
+    }
+  }
+
   async function loadBacktestRuns(preferRunId = null) {
     try {
       const data = await api("/api/runs?kind=backtest&limit=12");
@@ -411,10 +686,11 @@
           const sym = r.metrics?.symbol || r.run_id;
           const strat = r.metrics?.strategy ? `${r.metrics.strategy} · ` : "";
           const active = r.run_id === chosen;
+          const tLabel = formatRunChipTime(r.run_id, r.timestamp);
           return `
-            <button type="button" class="run-chip ${active ? "active" : ""}" data-run-id="${r.run_id}">
-              <span>${strat}${sym}</span>
-              <span style="opacity:0.65;">${r.run_id.slice(9, 15)}</span>
+            <button type="button" class="run-chip ${active ? "active" : ""}" data-run-id="${r.run_id}" title="${escapeHtml(r.run_id)}">
+              <span>${escapeHtml(strat + sym)}</span>
+              <span style="opacity:0.65;">${escapeHtml(tLabel)}</span>
             </button>
           `;
         })
@@ -437,8 +713,11 @@
     });
     try {
       const detail = await api(`/api/runs/${encodeURIComponent(runId)}`);
+      state.currentBtDetail = detail;
       document.getElementById("bt-run-id-tag").textContent = `run: ${runId}`;
       const m = detail.metrics || {};
+      const trades = detail.trades || [];
+      const tradeCount = Number(m.total_trades ?? m.num_trades ?? trades.length ?? 0);
 
       const pnlVal = m.net_pnl ?? m.total_pnl ?? 0;
       const pnlEl = document.getElementById("bt-pnl");
@@ -450,17 +729,36 @@
       retEl.className = `kpi-card-val ${Number(retVal) >= 0 ? "pos" : "neg"}`;
       M.animateValue(retEl, retVal, { format: "pct" });
 
-      M.animateValue(document.getElementById("bt-sharpe"), m.sharpe_ratio ?? 0, { format: "dec2" });
-      M.animateValue(document.getElementById("bt-dd"), m.max_drawdown_pct ?? 0, { format: "pct" });
-      M.animateValue(document.getElementById("bt-win"), m.win_rate_pct ?? m.win_rate ?? 0, { format: "pct" });
+      const sharpeEl = document.getElementById("bt-sharpe");
+      const ddEl = document.getElementById("bt-dd");
+      const winEl = document.getElementById("bt-win");
+      if (tradeCount < 5) {
+        sharpeEl.textContent = "N/A (<5 trades)";
+        sharpeEl.style.fontSize = "0.95rem";
+        winEl.textContent = "N/A (<5 trades)";
+        winEl.style.fontSize = "0.95rem";
+        if (tradeCount === 0) {
+          ddEl.textContent = "N/A (0 trades)";
+          ddEl.style.fontSize = "0.95rem";
+        } else {
+          ddEl.style.fontSize = "";
+          M.animateValue(ddEl, m.max_drawdown_pct ?? 0, { format: "pct" });
+        }
+      } else {
+        sharpeEl.style.fontSize = "";
+        winEl.style.fontSize = "";
+        ddEl.style.fontSize = "";
+        M.animateValue(sharpeEl, m.sharpe_ratio ?? 0, { format: "dec2" });
+        M.animateValue(ddEl, m.max_drawdown_pct ?? 0, { format: "pct" });
+        M.animateValue(winEl, m.win_rate_pct ?? m.win_rate ?? 0, { format: "pct" });
+      }
       M.animateValue(document.getElementById("bt-fees"), m.total_fees_inr ?? 0, { format: "inr" });
 
       document.getElementById("bt-equity-meta").textContent =
         `${m.symbol || ""} · ${m.data_source || "sandbox"} · ${detail.equity?.length || 0} bars`;
-      C.renderEquityChart(document.getElementById("equity-svg"), detail.equity || []);
+      await renderBacktestEquityWithBenchmark(detail);
 
       const tbody = document.getElementById("bt-trades-body");
-      const trades = detail.trades || [];
       if (!trades.length) {
         const emptyMsg = m.skip_reason || "No trades triggered in window (check capital vs share lot price or lengthen historical period).";
         tbody.innerHTML = `<tr><td colspan="4" class="mono" style="color:var(--clay-ink); white-space:normal;">${escapeHtml(emptyMsg)}</td></tr>`;
@@ -657,9 +955,12 @@
         .map((s) => {
           const m = s.swarm_manifest || {};
           const active = s.run_id === chosen;
+          const shortPreset = String(m.preset || "swarm").replace("_committee", "");
+          const tLabel = formatRunChipTime(s.run_id, s.timestamp);
           return `
-            <button type="button" class="run-chip ${active ? "active" : ""}" data-swarm-id="${s.run_id}">
-              <span>${m.preset || "swarm"} · ${m.target || s.run_id}</span>
+            <button type="button" class="run-chip ${active ? "active" : ""}" data-swarm-id="${s.run_id}" title="${escapeHtml(s.run_id)}">
+              <span>${escapeHtml(shortPreset)} · ${escapeHtml(m.target || s.run_id)}</span>
+              <span style="opacity:0.65;">${escapeHtml(tLabel)}</span>
             </button>
           `;
         })
@@ -770,8 +1071,22 @@
 
     document.getElementById("verdict-meta").textContent =
       `PM SYNTHESIS · ${m.preset || "committee"} · ${m.target || "--"} (${run.run_id})`;
-    document.getElementById("verdict-summary").innerHTML =
-      formatReportHtml((run.answer_md || m.pm_report || "No PM report generated.").trim());
+    const rawReport = (run.answer_md || m.pm_report || "No PM report generated.").trim();
+    const cleanedReport = rawReport.replace(/^\*{0,2}recommendation\*{0,2}\s*[:=-]\s*\*{0,2}(?:buy|sell|hold)\b[^\n]*\n*/i, "").trim();
+    document.getElementById("verdict-summary").innerHTML = formatReportHtml(cleanedReport || rawReport);
+
+    const metricsStrip = document.getElementById("verdict-metrics-strip");
+    if (metricsStrip) {
+      const pills = [];
+      const posMatch = rawReport.match(/position\s*size[^₹\n]*(₹\s*[\d,]+(?:\.\d+)?)/i);
+      if (posMatch) pills.push(`<span class="verdict-metric-pill">Position: <strong>${escapeHtml(posMatch[1].replace(/\s+/g, ""))}</strong></span>`);
+      const retMatch = rawReport.match(/expected\s*return[^%\n]*([+-]?\d+(?:\.\d+)?%)/i);
+      if (retMatch) pills.push(`<span class="verdict-metric-pill">Exp Return: <strong>${escapeHtml(retMatch[1])}</strong></span>`);
+      if (gr && gr.total !== undefined) {
+        pills.push(`<span class="verdict-metric-pill">Grounding: <strong>${gr.matched ?? 0}/${gr.total ?? 0}</strong></span>`);
+      }
+      metricsStrip.innerHTML = pills.join("");
+    }
 
     const verified = Boolean(gr.verified);
     const noArtifacts = gr.reason === "no_artifacts" || !run.grounding_report;
@@ -824,7 +1139,7 @@
 
   async function launchSwarm() {
     const preset = document.getElementById("swarm-preset").value;
-    const target = document.getElementById("swarm-target").value || state.symbol;
+    const target = (document.getElementById("swarm-target").value || state.symbol || "RELIANCE.NS").trim();
     const btn = document.getElementById("btn-run-swarm");
     btn.disabled = true;
     btn.textContent = "Running Committee...";
@@ -834,6 +1149,7 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ preset, target, market: "IN" }),
       });
+      state.selectedSwarmRunId = null;
       state.swarmRunning = true;
       pollSwarmStatus(preset, btn);
     } catch (err) {
@@ -855,6 +1171,7 @@
           state.swarmRunning = false;
           btn.disabled = false;
           btn.textContent = "Convene Swarm Committee";
+          state.selectedSwarmRunId = null;
           await loadSwarmPresetsAndHistory();
         }
       } catch {
@@ -1230,9 +1547,27 @@
         document.querySelectorAll("#period-tabs .period-tab").forEach((t) => t.classList.remove("active"));
         tab.classList.add("active");
         state.period = tab.dataset.period;
-        loadMarket(state.symbol, state.period);
+        state.interval = tab.dataset.interval || "1d";
+        loadMarket(state.symbol, state.period, state.interval);
+        if (document.getElementById("ls-auto-sync")?.checked) {
+          loadLiveSignal(false);
+        }
       });
     });
+
+    const refreshMktBtn = document.getElementById("btn-refresh-market");
+    if (refreshMktBtn) {
+      refreshMktBtn.addEventListener("click", async () => {
+        refreshMktBtn.disabled = true;
+        refreshMktBtn.textContent = "Syncing...";
+        try {
+          await refreshLiveTerminal(true);
+        } finally {
+          refreshMktBtn.disabled = false;
+          refreshMktBtn.textContent = "Refresh";
+        }
+      });
+    }
 
     document.querySelectorAll("#side-toggle .seg-btn").forEach((b) => {
       b.addEventListener("click", () => {
@@ -1320,8 +1655,28 @@
     });
 
     document.getElementById("btn-ask-symbol").addEventListener("click", () => {
+      setDockCollapsed(false);
       runReactQuery(`Analyze ${state.symbol} technicals, fundamentals, and key risks.`);
     });
+    const btnLiveSig = document.getElementById("btn-live-signal");
+    if (btnLiveSig) btnLiveSig.addEventListener("click", () => loadLiveSignal(true));
+    const btnApplySig = document.getElementById("btn-apply-signal-order");
+    if (btnApplySig) btnApplySig.addEventListener("click", applyLiveSignalToOrderTicket);
+    const benchToggle = document.getElementById("bt-benchmark-toggle");
+    if (benchToggle) {
+      benchToggle.addEventListener("change", () => {
+        if (state.currentBtDetail) renderBacktestEquityWithBenchmark(state.currentBtDetail);
+      });
+    }
+    const collapseDockBtn = document.getElementById("btn-collapse-dock");
+    if (collapseDockBtn) collapseDockBtn.addEventListener("click", () => setDockCollapsed(true));
+    const expandDockBtn = document.getElementById("btn-expand-dock");
+    if (expandDockBtn) {
+      expandDockBtn.addEventListener("click", () => {
+        setDockCollapsed(false);
+        document.getElementById("react-input")?.focus();
+      });
+    }
     document.getElementById("react-command-form").addEventListener("submit", (e) => {
       e.preventDefault();
       runReactQuery(document.getElementById("react-input").value);
@@ -1358,6 +1713,7 @@
     window.addEventListener("keydown", (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
+        setDockCollapsed(false);
         document.getElementById("react-input").focus();
       }
       if (e.key === "Escape") {
@@ -1371,6 +1727,197 @@
     });
   }
 
+  function setDockCollapsed(collapsed) {
+    state.dockCollapsed = Boolean(collapsed);
+    const wrap = document.querySelector(".react-dock-wrap");
+    if (wrap) wrap.classList.toggle("collapsed", state.dockCollapsed);
+  }
+
+  function renderLiveSignal(sig) {
+    if (!sig) return;
+    state.lastLiveSignal = sig;
+    const verdict = String(sig.verdict || "hold").toLowerCase();
+    const pm = sig.pm || {};
+    const snap = sig.snapshot || {};
+    const ci = snap.chart_indicators || {};
+    const dt = snap.daily_trend || {};
+    const fd = snap.fundamentals || {};
+    const pt = snap.portfolio || {};
+
+    const banner = document.getElementById("ls-banner");
+    const stamp = document.getElementById("ls-verdict-stamp");
+    if (banner) {
+      banner.classList.remove("buy", "sell", "hold");
+      banner.classList.add(verdict);
+    }
+    if (stamp) {
+      stamp.className = `verdict-stamp ${verdict}`;
+      stamp.textContent = verdict.toUpperCase();
+    }
+
+    const modeTag = document.getElementById("ls-mode-tag");
+    if (modeTag) {
+      const isAi = sig.mode === "live_ai";
+      modeTag.className = `tag ${isAi ? "green" : "amber"}`;
+      modeTag.textContent = isAi ? `AI: ${sig.model || "live"}` : "QUANT FALLBACK";
+    }
+
+    const gr = sig.grounding || {};
+    const gtag = document.getElementById("ls-grounding-tag");
+    if (gtag) {
+      const ok = Boolean(gr.verified);
+      gtag.className = `tag ${ok ? "green" : "clay"}`;
+      gtag.textContent = ok
+        ? `grounding: verified (${gr.matched ?? 0}/${gr.total ?? 0})`
+        : `grounding: ${gr.reason || "unverified"}`;
+    }
+
+    const confTag = document.getElementById("ls-confidence-tag");
+    if (confTag) {
+      confTag.className = `tag ${verdict === "buy" ? "green" : verdict === "sell" ? "clay" : "amber"}`;
+      confTag.textContent = `Confidence: ${sig.confidence ?? 0}%`;
+    }
+
+    const ts = new Date().toLocaleTimeString("en-IN", {
+      timeZone: "Asia/Kolkata", hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit",
+    });
+    const tfLabel = snap.is_intraday ? `${sig.interval || "5m"} RSI ${ci.rsi14 ?? "--"} · 1D RSI ${dt.daily_rsi14 ?? "--"}` : `1D RSI ${dt.daily_rsi14 ?? snap.rsi14 ?? "--"}`;
+    const metaEl = document.getElementById("ls-meta");
+    if (metaEl) {
+      metaEl.textContent = `${sig.symbol || state.symbol} · ${String(sig.period || state.period).toUpperCase()} (${sig.interval || state.interval}) · Last ₹${snap.last_close ?? "--"} · ${tfLabel} · IST ${ts}`;
+    }
+
+    const lvlEl = document.getElementById("ls-levels");
+    if (lvlEl) {
+      lvlEl.textContent = `Entry ₹${pm.entry_price ?? "--"} · Stop ₹${pm.stop_loss ?? "--"} · Target ₹${pm.target_price ?? "--"} · Suggested Qty ${pm.suggested_qty ?? 0}`;
+    }
+
+    const ratEl = document.getElementById("ls-rationale");
+    if (ratEl) ratEl.textContent = pm.rationale || "No rationale returned.";
+    const riskEl = document.getElementById("ls-risks");
+    if (riskEl) riskEl.textContent = pm.risks ? `Risk Watch: ${pm.risks}` : "";
+
+    const applyBtn = document.getElementById("btn-apply-signal-order");
+    if (applyBtn) applyBtn.disabled = verdict === "hold" || !(pm.entry_price > 0);
+
+    const kvsForRole = (role) => {
+      if (role === "technical_analyst") {
+        const iv = sig.interval || "5m";
+        return [
+          [`${iv} RSI(14)`, ci.rsi14 ?? "--"],
+          ["1D RSI(14)", dt.daily_rsi14 ?? "--"],
+          [`${iv} SMA20`, ci.sma20 != null ? `₹${ci.sma20}` : "--"],
+          ["Supp / Res", `₹${snap.period_low ?? "--"} / ₹${snap.period_high ?? "--"}`],
+        ];
+      }
+      if (role === "valuation_risk_analyst") {
+        const peStr = `${fd.trailingPE ?? "--"} / ${fd.forwardPE ?? "--"}`;
+        return [
+          ["P/E (T / F)", peStr],
+          ["Target Mean", fd.targetMeanPrice != null ? `₹${fd.targetMeanPrice}` : "--"],
+          ["Held Weight", `${pt.held_weight_pct ?? 0}% (${pt.held_qty ?? 0} sh)`],
+          ["Max Buy Cap", `${pt.max_additional_buy_qty ?? 0} sh`],
+        ];
+      }
+      return [
+        ["Entry", pm.entry_price != null ? `₹${pm.entry_price}` : "--"],
+        ["Stop Loss", pm.stop_loss != null ? `₹${pm.stop_loss}` : "--"],
+        ["Target", pm.target_price != null ? `₹${pm.target_price}` : "--"],
+        ["Action Qty", `${pm.suggested_qty ?? 0} sh`],
+      ];
+    };
+
+    const grid = document.getElementById("ls-agents-grid");
+    if (grid) {
+      grid.innerHTML = (sig.agents || [])
+        .map((a) => {
+          const st = String(a.stance || "hold").toLowerCase();
+          const cls = st === "buy" ? "green" : st === "sell" ? "clay" : "amber";
+          const kvs = kvsForRole(a.role)
+            .map(([k, v]) => `<div class="ls-kv-item"><span class="ls-kv-k">${escapeHtml(k)}</span><span class="ls-kv-v">${escapeHtml(String(v))}</span></div>`)
+            .join("");
+          return `
+            <article class="role-card">
+              <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+                <strong class="role-title">${escapeHtml(a.label || a.role)}</strong>
+                <span class="tag ${cls}">${escapeHtml(st.toUpperCase())} (${a.score ?? 0})</span>
+              </div>
+              <div class="ls-kv-grid">${kvs}</div>
+              <div class="role-report" style="max-height:110px;">${escapeHtml(a.summary || "")}</div>
+              <div class="panel-meta">model: ${escapeHtml(a.model || "quantitative")}</div>
+            </article>
+          `;
+        })
+        .join("");
+    }
+  }
+
+  async function loadLiveSignal(forceRefresh = true) {
+    if (state.liveSignalPending) return;
+    state.liveSignalPending = true;
+    const btn = document.getElementById("btn-live-signal");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Analyzing...";
+    }
+    try {
+      const sig = await api("/api/live-signal", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          symbol: state.symbol,
+          period: state.period,
+          interval: state.interval || "1d",
+          refresh: forceRefresh,
+        }),
+      });
+      renderLiveSignal(sig);
+    } catch (err) {
+      console.error("Live signal error", err);
+      const ratEl = document.getElementById("ls-rationale");
+      if (ratEl) ratEl.textContent = `Live signal error: ${err.message}`;
+    } finally {
+      state.liveSignalPending = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "Analyze Live Signal";
+      }
+    }
+  }
+
+  function applyLiveSignalToOrderTicket() {
+    const sig = state.lastLiveSignal;
+    if (!sig || !sig.pm) return;
+    const verdict = String(sig.verdict || "hold").toLowerCase();
+    if (verdict !== "buy" && verdict !== "sell") return;
+    state.side = verdict.toUpperCase();
+    document.querySelectorAll("#side-toggle .seg-btn").forEach((x) => {
+      x.classList.remove("active-buy", "active-sell");
+      if (x.dataset.side === state.side) {
+        x.classList.add(state.side === "BUY" ? "active-buy" : "active-sell");
+      }
+    });
+    document.getElementById("order-symbol").value = sig.symbol || state.symbol;
+    if (sig.pm.suggested_qty > 0) {
+      document.getElementById("order-qty").value = sig.pm.suggested_qty;
+    }
+    if (sig.pm.entry_price > 0) {
+      document.getElementById("order-price").value = Number(sig.pm.entry_price).toFixed(2);
+    }
+    refreshFeePreview();
+  }
+
+  async function refreshLiveTerminal(forceRefresh = false) {
+    await Promise.all([
+      loadWatchlist(forceRefresh),
+      loadMarket(state.symbol, state.period, state.interval, forceRefresh),
+      loadPortfolio(),
+    ]);
+    if (document.getElementById("ls-auto-sync")?.checked) {
+      loadLiveSignal(false);
+    }
+  }
+
   async function init() {
     bindEvents();
     M.initScrollChoreography();
@@ -1380,11 +1927,18 @@
     await Promise.all([
       loadPortfolio(),
       loadLedger(),
-      loadWatchlist(),
-      loadMarket(state.symbol, state.period),
+      loadWatchlist(true),
+      loadMarket(state.symbol, state.period, state.interval),
       loadBacktestRuns(),
       loadSwarmPresetsAndHistory(),
     ]);
+    loadLiveSignal(false);
+
+    if (state.liveRefreshTimer) clearInterval(state.liveRefreshTimer);
+    state.liveRefreshTimer = setInterval(() => {
+      if (document.hidden || state.halted || !isNseLiveSession()) return;
+      refreshLiveTerminal(true).catch(() => {});
+    }, 20000);
   }
 
   document.addEventListener("DOMContentLoaded", init);

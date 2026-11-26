@@ -29,6 +29,14 @@ app.include_router(workstation_router)
 if UI_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(UI_DIR)), name="static")
 
+
+@app.middleware("http")
+async def _no_cache_ui_assets(request, call_next):
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+    return response
+
 # Global state
 _halted = False
 _swarm_preset = None
@@ -70,6 +78,24 @@ def health():
     finally:
         pe.conn.close()
     return {"status": "ok", "halted": is_halted, "tools": len(catalog.tool_names)}
+
+
+@app.get("/v1/models")
+def list_models():
+    """OpenAI-compatible model discovery endpoint for local probes/clients."""
+    gw = FreeTierGateway()
+    models = []
+    seen = set()
+    for p in gw.providers:
+        if not p.api_key:
+            continue
+        for m in p.models:
+            if m not in seen:
+                seen.add(m)
+                models.append({"id": m, "object": "model", "owned_by": p.name})
+    if not models:
+        models.append({"id": "tradeit-mock", "object": "model", "owned_by": "tradeit"})
+    return {"object": "list", "data": models}
 
 
 @app.post("/chat")
@@ -132,12 +158,13 @@ def resume():
 def swarm_endpoint(payload: dict):
     global _swarm_preset, _swarm_target, _swarm_thread, _swarm_running, _swarm_events, _swarm_current_role, _swarm_completed_roles
     preset = payload.get("preset")
-    target = payload.get("target")
-    market = payload.get("market", "IN")
+    target = str(payload.get("target") or "").strip() or "RELIANCE.NS"
+    market = str(payload.get("market") or "IN").strip() or "IN"
     if preset not in ["bull_bear_committee", "quant_research", "risk_audit"]:
         raise HTTPException(400, "Invalid preset")
     with _swarm_lock:
-        _swarm_running = False
+        if _swarm_running:
+            raise HTTPException(409, "A swarm committee is already running")
         _swarm_preset = preset
         _swarm_target = target
         _swarm_running = True
@@ -169,9 +196,10 @@ def swarm_endpoint(payload: dict):
             (base / "result.json").write_text(json.dumps(result, default=str, indent=2))
         except Exception as e:
             (base / "result.json").write_text(json.dumps({"error": str(e)}))
-        with _swarm_lock:
-            _swarm_running = False
-            _swarm_current_role = None
+        finally:
+            with _swarm_lock:
+                _swarm_running = False
+                _swarm_current_role = None
 
     _swarm_thread = threading.Thread(target=run_swarm_in_thread, daemon=True)
     _swarm_thread.start()

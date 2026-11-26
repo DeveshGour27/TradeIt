@@ -79,7 +79,7 @@ def _is_nse_live_hours() -> bool:
 def _effective_ttl(period: str, interval: str) -> int:
     """Shorten cache TTL during live market hours and for short timeframes."""
     if _is_nse_live_hours():
-        return 60 if (interval != "1d" or period in ("1d", "5d", "1mo")) else 300
+        return 15 if (interval != "1d" or period in ("1d", "5d", "1mo")) else 30
     if interval != "1d" or period in ("1d", "5d", "1mo"):
         return 900
     return CACHE_TTL
@@ -113,7 +113,21 @@ def _cache_set(key, val):
     (CACHE_DIR / f"{key}.json").write_text(json.dumps(val, default=str))
 
 
-def _df_to_records(df) -> list[dict]:
+def _format_bar_date(idx, interval: str = "1d") -> str:
+    """Format DataFrame index as YYYY-MM-DD for daily+ bars or IST YYYY-MM-DD HH:MM for intraday bars."""
+    is_intraday = (interval or "1d").endswith(("m", "h"))
+    if is_intraday and hasattr(idx, "tz_convert"):
+        try:
+            dt = idx.tz_convert(IST) if getattr(idx, "tzinfo", None) is not None else idx
+            return dt.strftime("%Y-%m-%d %H:%M")
+        except Exception:
+            pass
+    if is_intraday and hasattr(idx, "strftime"):
+        return idx.strftime("%Y-%m-%d %H:%M")
+    return str(idx.date() if hasattr(idx, "date") else idx)
+
+
+def _df_to_records(df, interval: str = "1d") -> list[dict]:
     """Convert yfinance OHLCV DataFrame into clean, finite bar dicts."""
     if df is None or df.empty:
         return []
@@ -122,7 +136,7 @@ def _df_to_records(df) -> list[dict]:
     for idx, r in clean.iterrows():
         vol = r["Volume"]
         records.append({
-            "date": str(idx.date() if hasattr(idx, "date") else idx),
+            "date": _format_bar_date(idx, interval=interval),
             "open": round(float(r["Open"]), 2),
             "high": round(float(r["High"]), 2),
             "low": round(float(r["Low"]), 2),
@@ -133,34 +147,58 @@ def _df_to_records(df) -> list[dict]:
 
 
 def _patch_latest_daily_bar(ticker, records: list[dict]) -> list[dict]:
-    """Backfill latest session bar from period='1d' when multi-day yfinance returns NaN."""
-    by_date = {b["date"]: b for b in records}
+    """Backfill latest session bar from period='1d' and live intraday/fast_info ticks."""
+    by_date = {b["date"]: dict(b) for b in records}
     latest_recs: list[dict] = []
     try:
         df_1d = ticker.history(period="1d", interval="1d")
-        latest_recs = _df_to_records(df_1d)
+        latest_recs = _df_to_records(df_1d, interval="1d")
     except Exception:
         latest_recs = []
 
-    if not latest_recs:
+    intraday_today: list[dict] = []
+    if not latest_recs or _is_nse_live_hours():
         try:
             df_1m = ticker.history(period="1d", interval="1m")
-            intraday = _df_to_records(df_1m)
-            if intraday:
-                last_day = str(df_1m.dropna(subset=["Close"]).index[-1].date())
-                latest_recs = [{
+            intraday_today = _df_to_records(df_1m, interval="1m")
+            if intraday_today:
+                last_day = intraday_today[-1]["date"][:10]
+                agg = {
                     "date": last_day,
-                    "open": intraday[0]["open"],
-                    "high": max(b["high"] for b in intraday),
-                    "low": min(b["low"] for b in intraday),
-                    "close": intraday[-1]["close"],
-                    "volume": sum(b["volume"] for b in intraday),
-                }]
+                    "open": intraday_today[0]["open"],
+                    "high": max(b["high"] for b in intraday_today),
+                    "low": min(b["low"] for b in intraday_today),
+                    "close": intraday_today[-1]["close"],
+                    "volume": sum(b["volume"] for b in intraday_today),
+                }
+                if not latest_recs:
+                    latest_recs = [agg]
+                elif latest_recs[-1]["date"] == last_day:
+                    latest_recs[-1]["close"] = agg["close"]
+                    latest_recs[-1]["high"] = round(max(latest_recs[-1]["high"], agg["high"]), 2)
+                    latest_recs[-1]["low"] = round(min(latest_recs[-1]["low"], agg["low"]), 2)
+                    latest_recs[-1]["volume"] = max(latest_recs[-1]["volume"], agg["volume"])
         except Exception:
-            latest_recs = []
+            pass
 
     for bar in latest_recs:
         by_date[bar["date"]] = bar
+
+    if _is_nse_live_hours() and hasattr(ticker, "fast_info"):
+        try:
+            fi = ticker.fast_info
+            lp = fi.get("lastPrice") if isinstance(fi, dict) else getattr(fi, "last_price", None) or fi.get("lastPrice")
+            if isinstance(lp, (int, float)) and math.isfinite(float(lp)) and float(lp) > 0:
+                live_px = round(float(lp), 2)
+                today_str = datetime.now(IST).date().isoformat()
+                if today_str in by_date:
+                    cur = by_date[today_str]
+                    cur["close"] = live_px
+                    cur["high"] = round(max(cur["high"], live_px), 2)
+                    cur["low"] = round(min(cur["low"], live_px), 2)
+        except Exception:
+            pass
+
     return [by_date[d] for d in sorted(by_date)]
 
 
@@ -170,21 +208,22 @@ class MarketDataTool(BaseTool):
     parameters = {"type": "object", "properties": {"symbol": {"type": "string"}, "period": {"type": "string"}, "interval": {"type": "string"}}, "required": ["symbol"]}
     readonly = True
 
-    def execute(self, symbol="", period="1mo", interval="1d", **kw):
+    def execute(self, symbol="", period="1mo", interval="1d", force_refresh: bool = False, **kw):
         import yfinance as yf
         sym = normalize(symbol)
         norm_period = normalize_period(period)
         norm_interval = (interval or "1d").strip()
         key = _cache_key("md_v3", sym, norm_period, norm_interval)
         ttl = _effective_ttl(norm_period, norm_interval)
-        cached = _cache_get(key, ttl=ttl)
-        if cached:
-            return json.dumps(cached)
+        if not force_refresh:
+            cached = _cache_get(key, ttl=ttl)
+            if cached:
+                return json.dumps(cached)
         try:
             t = yf.Ticker(sym)
             df = t.history(period=norm_period, interval=norm_interval)
-            records = _df_to_records(df)
-            if norm_interval == "1d" and norm_period != "1d":
+            records = _df_to_records(df, interval=norm_interval)
+            if norm_interval == "1d":
                 records = _patch_latest_daily_bar(t, records)
             if not records:
                 return json.dumps({"error": f"no data for {sym}", "period": norm_period})
@@ -197,6 +236,7 @@ class MarketDataTool(BaseTool):
                 "end_date": records[-1]["date"],
                 "bars": records,
                 "last_close": records[-1]["close"],
+                "fetched_at": time.time(),
             }
             _cache_set(key, out)
             return json.dumps(out)

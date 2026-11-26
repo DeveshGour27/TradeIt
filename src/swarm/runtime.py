@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from src.agent.loop import AgentLoop
+from src.core.grounding import merge_artifact_dirs
 from src.core.state import RunStateStore
 from src.swarm.handoff import build_handoff
 from src.swarm.worker import WorkerResult, run_role
@@ -94,6 +95,7 @@ class SwarmRuntime:
         self.role_checkpoints: Dict[str, WorkerResult] = {}
         self.manifest: Dict[str, Any] = {}
         self._lock = threading.Lock()
+        self._active_gateway: Any = None
 
     def start(self) -> Dict[str, Any]:
         preset_config = PRESETS.get(self.preset)
@@ -104,6 +106,7 @@ class SwarmRuntime:
         store = RunStateStore()
         base_run_dir = store.create_run_dir()
         clear_stale_artifacts(base_run_dir)
+        self._active_gateway = self._get_gateway()
 
         self.manifest = {
             "preset": self.preset,
@@ -127,7 +130,8 @@ class SwarmRuntime:
         self.manifest["completed"] = time.time()
         build_swarm_manifest(base_run_dir, self.preset, self.target,
                              self.market, [r.name for r in preset_defs],
-                             self.manifest.get("status", "completed"))
+                             self.manifest.get("status", "completed"),
+                             verdict=self.manifest.get("verdict"))
 
         trace_entries = []
         for role_def in preset_defs:
@@ -175,6 +179,27 @@ class SwarmRuntime:
                 f"Target: {self.target}. Market: {self.market}. "
                 f"Role: {role_def.name}. Analyze this and produce a concise report."
             )
+            if i > 0:
+                handoff_sections = []
+                prior_reports = [
+                    {"role": prev.name, "content": (self.role_reports[prev.name] or "")[:1200]}
+                    for prev in worker_defs[:i]
+                    if self.role_reports.get(prev.name)
+                ]
+                if prior_reports:
+                    handoff_sections.append(
+                        "UPSTREAM EVIDENCE HANDOFF:\n" + build_handoff(prior_reports)
+                    )
+                art_dir = base_run_dir / "artifacts"
+                if art_dir.exists():
+                    art_files = sorted(str(f) for f in art_dir.iterdir() if f.is_file())
+                    if art_files:
+                        handoff_sections.append(
+                            "SHARED ARTIFACT FILES (readable via read_file):\n"
+                            + "\n".join(f"- {p}" for p in art_files)
+                        )
+                if handoff_sections:
+                    target_msg += "\n\n" + "\n\n".join(handoff_sections)
 
             result = run_role(
                 worker_id=role_def.name,
@@ -182,7 +207,7 @@ class SwarmRuntime:
                 system_prompt=role_def.system_prompt,
                 tool_names=role_def.tools,
                 target_msg=target_msg,
-                gateway=self._get_gateway(),
+                gateway=self._active_gateway or self._get_gateway(),
                 max_iterations=role_def.max_iterations,
                 event_callback=lambda et, ed, rn=role_def.name: self._emit(f"{rn}:{et}", ed),
                 cancel_event=self._cancel,
@@ -203,6 +228,8 @@ class SwarmRuntime:
             self.role_checkpoints[role_def.name] = result
             self.role_reports[role_def.name] = result.content
             self.role_artifacts[role_def.name] = base_run_dir / role_def.name
+            if result.run_dir is not None:
+                merge_artifact_dirs([result.run_dir], base_run_dir)
 
             if i < len(worker_defs) - 1 and not self._cancel.is_set() and cooldown > 0:
                 self._emit("swarm_cooldown", {"cooldown": cooldown, "from": role_def.name})
@@ -285,7 +312,7 @@ class SwarmRuntime:
         pm_cancel = threading.Event()
         loop = AgentLoop(
             catalog=pm_catalog,
-            gateway=self._get_gateway(),
+            gateway=self._active_gateway or self._get_gateway(),
             max_iterations=1,
             event_callback=lambda et, ed: self._emit(f"{pm_def.name}:{et}", ed),
             cancel_event=pm_cancel,
@@ -328,8 +355,14 @@ class SwarmRuntime:
             pm_res = box["res"]
             pm_report = pm_res.get("content", "")
             trace_models = [e.get("model") for e in (pm_res.get("trace") or []) if isinstance(e, dict) and e.get("model")]
-            if upstream_reports and trace_models and all(m in ("mock", "deterministic") for m in trace_models):
-                # Prefer synthesizing gathered analyst reports over generic 1-line Mock fallback
+            is_mock_or_empty_fallback = (
+                (trace_models and all(m in ("mock", "deterministic") for m in trace_models))
+                or "No tool outputs were produced" in pm_report
+                or pm_report.strip().startswith("Tool budget reached")
+                or pm_report.strip().startswith(f"Target: {self.target}")
+            )
+            if upstream_reports and is_mock_or_empty_fallback:
+                # Prefer synthesizing gathered analyst reports over generic Mock/fallback text
                 pm_report = self._deterministic_pm_synthesis(upstream_reports, preset_defs)
 
         elapsed = round(time.monotonic() - t0, 1)
@@ -339,12 +372,18 @@ class SwarmRuntime:
         })
 
         self.role_reports[pm_def.name] = pm_report
+        pm_wr = WorkerResult(pm_def.name)
+        pm_wr.content = pm_report
+        pm_wr.iterations = box.get("res", {}).get("iterations", 1)
+        pm_wr.llm_usage = box.get("res", {}).get("llm_usage", {"total_tokens": 0, "prompt_tokens": 0, "completion_tokens": 0})
+        pm_wr.trace = box.get("res", {}).get("trace", [])
+        if box.get("res", {}).get("run_dir"):
+            pm_wr.run_dir = Path(box["res"]["run_dir"])
+        self.role_checkpoints[pm_def.name] = pm_wr
         (base_run_dir / "answer.md").write_text(pm_report)
         persist_role_report(
             base_run_dir, pm_def.name, pm_report,
-            box.get("res", {}).get("iterations", 1),
-            box.get("res", {}).get("llm_usage", {"total_tokens": 0, "prompt_tokens": 0, "completion_tokens": 0}),
-            box.get("res", {}).get("trace", []),
+            pm_wr.iterations, pm_wr.llm_usage, pm_wr.trace,
         )
 
         recommendation = self._extract_verdict(pm_report)
@@ -383,22 +422,20 @@ class SwarmRuntime:
         self.manifest["recommendation"] = recommendation
 
     def _deterministic_pm_synthesis(self, all_reports: dict, preset_defs: list) -> str:
-        lines = ["PM SYNTHESIS (deterministic fallback)", "=" * 60]
-        for role_name, report in all_reports.items():
-            lines.append(f"\n--- {role_name.upper()} REPORT ---")
-            for rl in (report or "").split("\n")[:5]:
-                if rl.strip():
-                    lines.append(rl.strip())
-        lines.append("\n--- SYNTHESIS ---")
         all_text = " ".join(all_reports.values()).lower()
         recommendation = self._extract_verdict(all_text)
+        lines = [f"RECOMMENDATION: {recommendation.upper()} (synthesized from analyst evidence)"]
+        for role_name, report in all_reports.items():
+            lines.append(f"\n### {role_name.upper()} EVIDENCE")
+            kept = [rl.strip() for rl in (report or "").splitlines() if rl.strip()]
+            lines.extend(kept[:10])
+        lines.append("\n### SYNTHESIS VERDICT")
         if recommendation == "buy":
-            lines.append("VERDICT: BUY — Bullish sentiment dominates across all roles.")
+            lines.append("VERDICT: BUY — Bullish evidence outweighs downside risks.")
         elif recommendation == "sell":
-            lines.append("VERDICT: SELL — Bearish sentiment dominates across all roles.")
+            lines.append("VERDICT: SELL — Bearish risks outweigh upside potential.")
         else:
-            lines.append("VERDICT: HOLD — Mixed signals; further research recommended.")
-        lines.append(f"RECOMMENDATION: {recommendation.upper()}")
+            lines.append("VERDICT: HOLD — Balanced or mixed evidence across committee roles.")
         return "\n".join(lines)
 
     def _get_gateway(self) -> Any:

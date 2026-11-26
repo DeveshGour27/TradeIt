@@ -181,7 +181,13 @@ class AgentLoop:
 
     def run(self, user_message, history=None, session_id="", system_prompt: str | None = None) -> dict:
         history = history or []
-        sys_prompt = system_prompt or self._system_prompt()
+        if system_prompt:
+            sys_prompt = system_prompt
+            real_tools = [n for n in self.catalog.tool_names if n != "load_tools"]
+            if real_tools and "Catalog:" not in sys_prompt and "Available tools:" not in sys_prompt:
+                sys_prompt = sys_prompt.rstrip() + "\n\nAvailable tools:\n" + self.catalog.catalog_text()
+        else:
+            sys_prompt = self._system_prompt()
         messages: list[dict[str, Any]] = [{"role": "system", "content": sys_prompt}]
         messages += history
         messages.append({"role": "user", "content": user_message})
@@ -240,14 +246,16 @@ class AgentLoop:
 
                 if is_final_iter:
                     self._emit("final_synthesis", {"iter": iteration, "max_iterations": self.max_iterations})
-                    messages.append({
-                        "role": "user",
-                        "content": (
-                            "Tool budget reached. Do NOT call any more tools. "
-                            "Provide a concise final text summary of what succeeded, key numbers/results observed, "
-                            "and any errors encountered."
-                        ),
-                    })
+                    has_real_tools = any(n != "load_tools" for n in self.catalog.tool_names)
+                    if self.max_iterations > 1 and (has_real_tools or any(m.get("role") == "tool" for m in messages)):
+                        messages.append({
+                            "role": "user",
+                            "content": (
+                                "Tool budget reached. Do NOT call any more tools. "
+                                "Provide a concise final text summary of what succeeded, key numbers/results observed, "
+                                "and any errors encountered."
+                            ),
+                        })
                     try:
                         resp = self._call_gateway(messages, tools=None)
                         if self._cancel.is_set() or run_cancel.is_set():
@@ -264,6 +272,10 @@ class AgentLoop:
                         elif candidate.startswith("Tool budget reached"):
                             candidate = self._fallback_summary(messages, react_trace, last_error)
                         final_content = candidate
+                        self._trace.append({
+                            "iter": iteration, "event": "final_synthesis",
+                            "model": resp_model, "usage": usage,
+                        })
                         self._append_trace_to_run({
                             "iter": iteration, "event": "final_synthesis",
                             "model": resp_model, "usage": usage,
@@ -275,7 +287,7 @@ class AgentLoop:
                     react_trace.append({"iter": iteration, "answer": final_content[:200]})
                     break
 
-                tool_defs = self.catalog.schemas()
+                tool_defs = [s for s in self.catalog.schemas() if s.get("function", {}).get("name") != "load_tools" or any(n not in self.catalog._loaded and n != "load_tools" for n in self.catalog.tool_names)]
                 try:
                     resp = self._call_gateway(messages, tools=tool_defs if tool_defs else None)
                 except Exception as e:
@@ -294,9 +306,14 @@ class AgentLoop:
                 usage = _extract_usage(resp)
                 for k in self._llm_usage:
                     self._llm_usage[k] += usage.get(k, 0)
+                resp_model = _safe_get(resp, "model", default="mock")
+                self._trace.append({
+                    "iter": iteration, "event": "llm_call",
+                    "model": resp_model, "usage": usage,
+                })
                 self._append_trace_to_run({
                     "iter": iteration, "event": "llm_call",
-                    "model": _safe_get(resp, "model", default="mock"), "usage": usage,
+                    "model": resp_model, "usage": usage,
                 })
 
                 choices = _safe_get(resp, "choices", default=[])

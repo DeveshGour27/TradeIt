@@ -13,9 +13,10 @@ from pydantic import BaseModel, Field
 
 from src.core.grounding import grounding_check
 from src.core.state import RunStateStore
+from src.swarm.live_signal import evaluate_live_signal
 from src.swarm.runtime import PRESETS
 from src.tools.backtest import BacktestTool
-from src.tools.market import MarketDataTool, normalize_period
+from src.tools.market import MarketDataTool, normalize_period, _effective_ttl
 from src.tools.stock_fundamentals import StockFundamentalsTool
 from src.trading.indian_fees import compute_fees, normalize_product
 from src.trading.paper_engine import PaperEngine
@@ -74,6 +75,13 @@ class BacktestRunRequest(BaseModel):
 
 class ResetWorkstationRequest(BaseModel):
     confirm: str = ""
+
+
+class LiveSignalRequest(BaseModel):
+    symbol: str = "RELIANCE.NS"
+    period: str = "1d"
+    interval: str | None = None
+    refresh: bool = True
 
 
 def _read_json_safe(path: Path) -> Any:
@@ -199,13 +207,16 @@ def _find_cached_bars(symbol: str, norm_period: str, interval: str = "1d") -> di
     if exact_candidates:
         exact_candidates.sort(key=lambda x: (x[0], x[1], x[2]), reverse=True)
         chosen = dict(exact_candidates[0][3])
+        chosen_mtime = exact_candidates[0][2]
         chosen = _merge_newer_daily(chosen)
         chosen["source"] = "disk_cache"
+        chosen["_mtime"] = chosen_mtime
         return chosen
 
     if fallback_candidates:
         fallback_candidates.sort(key=lambda x: (x[0], x[1], x[2]), reverse=True)
         chosen = dict(fallback_candidates[0][3])
+        chosen_mtime = fallback_candidates[0][2]
         chosen = _merge_newer_daily(chosen)
         bars = list(chosen.get("bars") or [])
         limit = _PERIOD_BAR_LIMITS.get(norm_period, len(bars))
@@ -219,6 +230,7 @@ def _find_cached_bars(symbol: str, norm_period: str, interval: str = "1d") -> di
             chosen["end_date"] = bars[-1].get("date")
             chosen["last_close"] = bars[-1].get("close")
         chosen["source"] = "disk_cache_sliced"
+        chosen["_mtime"] = chosen_mtime
         return chosen
     return None
 
@@ -299,13 +311,13 @@ def _compute_series_indicators(bars: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def fetch_market_payload(symbol: str, period: str = "6mo", interval: str = "1d") -> dict[str, Any]:
+def fetch_market_payload(symbol: str, period: str = "6mo", interval: str = "1d", refresh: bool = False) -> dict[str, Any]:
     """Fetch OHLCV series via MarketDataTool with resilient disk-cache fallback."""
     sym = normalize_ticker(symbol)
     norm_period = normalize_period(period)
     norm_interval = (interval or "1d").strip()
 
-    raw = MarketDataTool().execute(symbol=sym, period=norm_period, interval=norm_interval)
+    raw = MarketDataTool().execute(symbol=sym, period=norm_period, interval=norm_interval, force_refresh=refresh)
     parsed = json.loads(raw)
     source = "yfinance"
     clean = _clean_bars(parsed.get("bars")) if isinstance(parsed, dict) else []
@@ -334,6 +346,7 @@ def fetch_market_payload(symbol: str, period: str = "6mo", interval: str = "1d")
         "period": parsed.get("period", norm_period),
         "interval": parsed.get("interval", norm_interval),
         "source": source,
+        "fetched_at": parsed.get("fetched_at"),
         "bar_count": len(computed["bars"]),
         "start_date": parsed.get("start_date") or (bars[0]["date"] if bars else None),
         "end_date": parsed.get("end_date") or (bars[-1]["date"] if bars else None),
@@ -346,38 +359,46 @@ _MISSING_PRICE_CACHE: dict[str, float] = {}
 
 
 def _latest_cached_prices(symbols: list[str]) -> dict[str, float]:
-    """Gather latest available close price per symbol from disk cache or live market data."""
+    """Gather latest available close price per symbol, refreshing stale caches during market hours."""
     import time as _time
 
     prices: dict[str, float] = {}
     now = _time.time()
+    ttl = _effective_ttl("1mo", "1d")
     for sym in symbols:
         norm = normalize_ticker(sym)
         c_1d = _find_cached_bars(norm, "1d", "1d")
         c_1mo = _find_cached_bars(norm, "1mo", "1d")
         candidates = [c for c in (c_1d, c_1mo) if c and c.get("last_close") is not None]
         if candidates:
-            candidates.sort(key=lambda c: str(c.get("end_date") or ""), reverse=True)
-            prices[norm] = float(candidates[0]["last_close"])
-            continue
+            candidates.sort(key=lambda c: (str(c.get("end_date") or ""), float(c.get("_mtime") or 0.0)), reverse=True)
+            best = candidates[0]
+            age = now - float(best.get("_mtime") or 0.0)
+            if age < ttl:
+                prices[norm] = float(best["last_close"])
+                continue
         if _MISSING_PRICE_CACHE.get(norm, 0.0) > now:
+            if candidates:
+                prices[norm] = float(candidates[0]["last_close"])
             continue
         live = fetch_market_payload(norm, period="5d", interval="1d")
         last_close = (live.get("summary") or {}).get("last_close")
         if isinstance(last_close, (int, float)) and _is_finite(last_close) and float(last_close) > 0.0:
             prices[norm] = float(last_close)
+        elif candidates:
+            prices[norm] = float(candidates[0]["last_close"])
         else:
             _MISSING_PRICE_CACHE[norm] = now + 300.0
     return prices
 
 
 @router.get("/watchlist")
-def watchlist() -> dict[str, Any]:
+def watchlist(refresh: bool = Query(default=False)) -> dict[str, Any]:
     """Return institutional NSE watchlist snapshot using available cached/yfinance bars."""
     tickers = ["RELIANCE.NS", "TCS.NS", "INFY.NS", "TATASTEEL.NS"]
     items = []
     for sym in tickers:
-        data = fetch_market_payload(sym, period="1mo", interval="1d")
+        data = fetch_market_payload(sym, period="1mo", interval="1d", refresh=refresh)
         if data.get("bars"):
             s = data["summary"]
             items.append({
@@ -389,6 +410,7 @@ def watchlist() -> dict[str, Any]:
                 "period_change_pct": s["period_change_pct"],
                 "rsi14": s["latest_rsi14"],
                 "source": data["source"],
+                "fetched_at": data.get("fetched_at"),
                 "sparkline": [b["close"] for b in data["bars"][-20:]],
             })
     return {"watchlist": items, "count": len(items)}
@@ -398,11 +420,13 @@ def watchlist() -> dict[str, Any]:
 def market(
     symbol: str = Query(default="RELIANCE"),
     period: str = Query(default="6mo"),
-    interval: str = Query(default="1d"),
+    interval: str | None = Query(default=None),
+    refresh: bool = Query(default=False),
     include_fundamentals: bool = Query(default=False),
 ) -> dict[str, Any]:
     """Return OHLCV series, computed indicators, and optional company fundamentals."""
-    payload = fetch_market_payload(symbol=symbol, period=period, interval=interval)
+    resolved_interval = interval if interval is not None else ("5m" if normalize_period(period) == "1d" else "1d")
+    payload = fetch_market_payload(symbol=symbol, period=period, interval=resolved_interval, refresh=refresh)
     if include_fundamentals:
         try:
             fraw = StockFundamentalsTool().execute(symbol=payload["symbol"], section="info")
@@ -410,6 +434,67 @@ def market(
         except Exception as exc:
             payload["fundamentals"] = {"error": str(exc)}
     return payload
+
+
+def _run_live_signal(symbol: str, period: str = "1d", interval: str | None = None, refresh: bool = True) -> dict[str, Any]:
+    sym = normalize_ticker(symbol)
+    norm_period = normalize_period(period)
+    resolved_interval = interval if interval is not None else ("5m" if norm_period == "1d" else "1d")
+
+    market_payload = fetch_market_payload(symbol=sym, period=norm_period, interval=resolved_interval, refresh=refresh)
+    daily_payload = (
+        fetch_market_payload(symbol=sym, period="1mo", interval="1d", refresh=refresh)
+        if resolved_interval != "1d" or norm_period == "1d"
+        else market_payload
+    )
+    try:
+        fund_raw = StockFundamentalsTool().execute(symbol=sym, section="info")
+        fundamentals = json.loads(fund_raw)
+    except Exception as exc:
+        fundamentals = {"error": str(exc)}
+
+    pe = PaperEngine()
+    try:
+        positions = pe.get_positions()
+        prices = _latest_cached_prices([p["symbol"] for p in positions] + [sym])
+        nav = pe.get_nav(prices)
+        held = next((p for p in positions if p["symbol"] == sym), None)
+        held_qty = int(held["qty"]) if held else 0
+        held_val = float(prices.get(sym, held["avg_price"] if held else 0.0)) * held_qty
+        port_snap = {
+            "cash": nav.get("cash", 1000000.0),
+            "total_nav": nav.get("total_nav", 1000000.0),
+            "held_qty": held_qty,
+            "held_weight_pct": (held_val / nav["total_nav"] * 100.0) if nav.get("total_nav") else 0.0,
+            "open_positions": len(positions),
+            "halted": pe.is_halted(),
+        }
+    finally:
+        pe.conn.close()
+
+    return evaluate_live_signal(
+        market_payload=market_payload,
+        daily_payload=daily_payload,
+        fundamentals=fundamentals,
+        portfolio=port_snap,
+    )
+
+
+@router.get("/live-signal")
+def get_live_signal(
+    symbol: str = Query(default="RELIANCE.NS"),
+    period: str = Query(default="1d"),
+    interval: str | None = Query(default=None),
+    refresh: bool = Query(default=True),
+) -> dict[str, Any]:
+    """Evaluate live AI-agent BUY/SELL/HOLD signal on current market data."""
+    return _run_live_signal(symbol=symbol, period=period, interval=interval, refresh=refresh)
+
+
+@router.post("/live-signal")
+def post_live_signal(req: LiveSignalRequest) -> dict[str, Any]:
+    """Evaluate live AI-agent BUY/SELL/HOLD signal on current market data."""
+    return _run_live_signal(symbol=req.symbol, period=req.period, interval=req.interval, refresh=req.refresh)
 
 
 @router.get("/portfolio")

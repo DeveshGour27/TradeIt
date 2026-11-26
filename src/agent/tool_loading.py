@@ -29,6 +29,13 @@ def prepare_catalog(catalog: ToolCatalog) -> ToolCatalog:
     if "load_tools" not in catalog.tool_names:
         catalog.register(LoadToolsTool(catalog))
     catalog.reset_exposure()
+    real_tools = [n for n in catalog.tool_names if n != "load_tools"]
+    if len(real_tools) <= 7:
+        # Small role-scoped or targeted catalogs fit in token budget directly; preload all to avoid load_tools loops
+        for n in real_tools:
+            catalog._loaded.add(n)
+        catalog._loaded.discard("load_tools")
+        return catalog
     # ALWAYS load these core tools first (they fit in free-tier token budget)
     for n in ALWAYS_LOADED:
         if n in catalog.tool_names:

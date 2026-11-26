@@ -242,6 +242,13 @@
       }
     }
 
+    const navLinks = Array.from(document.querySelectorAll("#top-nav .nav-link"));
+    navLinks.forEach((link) => {
+      link.addEventListener("click", () => {
+        if (link.dataset.section) updateNavActiveBar(link.dataset.section);
+      });
+    });
+
     window.addEventListener("scroll", computeScroll, { passive: true });
     window.addEventListener("resize", () => {
       computeScroll();
