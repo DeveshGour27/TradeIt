@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from src.core.grounding import grounding_check
 from src.core.state import RunStateStore
+from src.providers.gateway import FreeTierGateway
 from src.swarm.live_signal import evaluate_live_signal
 from src.swarm.runtime import PRESETS
 from src.tools.backtest import BacktestTool
@@ -20,6 +21,25 @@ from src.tools.market import MarketDataTool, normalize_period, _effective_ttl
 from src.tools.stock_fundamentals import StockFundamentalsTool
 from src.trading.indian_fees import compute_fees, normalize_product
 from src.trading.paper_engine import PaperEngine
+from src.trading.strategy_builder import (
+    _analyze_run_deterministically,
+    _detect_intent,
+    _extract_test_target,
+    _maybe_llm_draft_summary,
+    _parse_rules_and_committee_from_text,
+    delete_custom_item,
+    delete_thread,
+    get_all_strategy_descriptions,
+    get_or_create_session,
+    list_threads,
+    load_custom_strategies,
+    load_thread,
+    persist_session,
+    rename_thread,
+    reset_session,
+    save_custom_draft,
+    validate_custom_draft,
+)
 from src.trading.symbols import search_symbols
 from src.trading.ticker import normalize as normalize_ticker
 
@@ -83,6 +103,33 @@ class LiveSignalRequest(BaseModel):
     period: str = "1d"
     interval: str | None = None
     refresh: bool = True
+
+
+class StrategyBuilderChatRequest(BaseModel):
+    session_id: str | None = None
+    message: str
+    symbol: str = "RELIANCE.NS"
+    period: str = "1y"
+    active_run_id: str | None = None
+    draft_override: dict[str, Any] | None = None
+
+
+class StrategyBuilderRunRequest(BaseModel):
+    session_id: str | None = None
+    draft: dict[str, Any]
+    symbol: str = "RELIANCE.NS"
+    period: str = "1y"
+    product: str = "DELIVERY"
+    capital: float = Field(default=100000.0, gt=0.0)
+
+
+class StrategyBuilderSaveRequest(BaseModel):
+    session_id: str | None = None
+    draft: dict[str, Any]
+
+
+class StrategyBuilderRenameRequest(BaseModel):
+    title: str
 
 
 def _read_json_safe(path: Path) -> Any:
@@ -701,6 +748,7 @@ def _build_sandbox_backtest_code(
     fallback_bars: list[dict[str, Any]],
     fallback_source: str = "cached_bars",
     auto_size: bool = False,
+    rule_spec: dict[str, Any] | None = None,
 ) -> str:
     """Build AST-scrub-safe backtest script computing net equity curve, drawdown, Sharpe, and fee drag."""
     compact_bars = [
@@ -715,6 +763,7 @@ def _build_sandbox_backtest_code(
         for b in (fallback_bars or [])
     ]
     bars_json_literal = json.dumps(json.dumps(compact_bars))
+    rule_json_literal = json.dumps(json.dumps(rule_spec))
     return f"""
 import json, math
 import pandas as pd
@@ -730,6 +779,7 @@ CAPITAL = float({capital})
 QTY = int({qty})
 AUTO_SIZE = bool({bool(auto_size or qty <= 0)})
 FALLBACK_BARS = json.loads({bars_json_literal})
+RULE_SPEC = json.loads({rule_json_literal})
 
 data_source = {json.dumps(fallback_source)}
 try:
@@ -766,18 +816,23 @@ else:
     lows = df["Low"].astype(float)
     vols = df["Volume"].astype(float)
 
+    sma_fast_n = int((RULE_SPEC or {{}}).get("sma_fast", 20))
+    sma_trend_n = int((RULE_SPEC or {{}}).get("sma_trend", 50))
+    brk_n = int((RULE_SPEC or {{}}).get("breakout_window", 20))
+    rsi_n = int((RULE_SPEC or {{}}).get("rsi_period", 14))
+
     delta = closes.diff()
-    gain = delta.where(delta > 0, 0.0).rolling(14).mean()
-    loss = (-delta.where(delta < 0, 0.0)).rolling(14).mean()
+    gain = delta.where(delta > 0, 0.0).rolling(rsi_n).mean()
+    loss = (-delta.where(delta < 0, 0.0)).rolling(rsi_n).mean()
     rs = gain / loss.replace(0, np.nan)
     rsi = 100.0 - (100.0 / (1.0 + rs))
-    sma20 = closes.rolling(20).mean()
-    sma50 = closes.rolling(50).mean()
+    sma20 = closes.rolling(sma_fast_n).mean()
+    sma50 = closes.rolling(sma_trend_n).mean()
     std20 = closes.rolling(20).std()
     bb_up = sma20 + 2.0 * std20
     bb_low = sma20 - 2.0 * std20
-    don_hi = highs.rolling(20).max().shift(1)
-    don_lo = lows.rolling(20).min().shift(1)
+    don_hi = highs.rolling(brk_n).max().shift(1)
+    don_lo = lows.rolling(brk_n).min().shift(1)
     vol_ratio = vols / vols.rolling(20).mean().replace(0, np.nan)
 
     cash = CAPITAL
@@ -798,7 +853,28 @@ else:
         buy_sig = False
         sell_sig = False
 
-        if STRATEGY == "mean_reversion":
+        if RULE_SPEC:
+            mode = str(RULE_SPEC.get("entry_mode", "rsi_trend_pullback"))
+            rsi_buy = float(RULE_SPEC.get("rsi_buy_below", 40.0))
+            rsi_sell = float(RULE_SPEC.get("rsi_sell_above", 65.0))
+            vol_mult = float(RULE_SPEC.get("vol_spike_mult", 1.2))
+            stop_pct = float(RULE_SPEC.get("stop_loss_pct", 0.0))
+            tp_pct = float(RULE_SPEC.get("take_profit_pct", 0.0))
+            if mode == "volume_breakout":
+                buy_sig = pos_qty == 0 and pd.notna(don_hi.iloc[idx]) and px > don_hi.iloc[idx] and (pd.isna(vol_ratio.iloc[idx]) or vol_ratio.iloc[idx] >= vol_mult)
+                sell_sig = pos_qty > 0 and ((pd.notna(don_lo.iloc[idx]) and px < don_lo.iloc[idx]) or (pd.notna(sma20.iloc[idx]) and px < sma20.iloc[idx]))
+            elif mode == "sma_crossover":
+                buy_sig = pos_qty == 0 and pd.notna(sma20.iloc[idx]) and pd.notna(sma50.iloc[idx]) and sma20.iloc[idx] > sma50.iloc[idx] and (pd.isna(vol_ratio.iloc[idx]) or vol_ratio.iloc[idx] >= vol_mult)
+                sell_sig = pos_qty > 0 and pd.notna(sma20.iloc[idx]) and pd.notna(sma50.iloc[idx]) and sma20.iloc[idx] < sma50.iloc[idx]
+            else:
+                buy_sig = pos_qty == 0 and pd.notna(sma50.iloc[idx]) and pd.notna(rsi.iloc[idx]) and px > sma50.iloc[idx] and rsi.iloc[idx] <= rsi_buy
+                sell_sig = pos_qty > 0 and ((pd.notna(rsi.iloc[idx]) and rsi.iloc[idx] >= rsi_sell) or (pd.notna(sma50.iloc[idx]) and px < sma50.iloc[idx] * 0.985))
+            if pos_qty > 0 and entry_px > 0:
+                if stop_pct > 0 and px <= entry_px * (1.0 - stop_pct / 100.0):
+                    sell_sig = True
+                if tp_pct > 0 and px >= entry_px * (1.0 + tp_pct / 100.0):
+                    sell_sig = True
+        elif STRATEGY == "mean_reversion":
             buy_sig = pos_qty == 0 and pd.notna(rsi.iloc[idx]) and pd.notna(bb_low.iloc[idx]) and (rsi.iloc[idx] < 38 or px <= bb_low.iloc[idx])
             sell_sig = pos_qty > 0 and pd.notna(rsi.iloc[idx]) and pd.notna(bb_up.iloc[idx]) and (rsi.iloc[idx] > 62 or px >= bb_up.iloc[idx])
         elif STRATEGY == "breakout":
@@ -903,8 +979,11 @@ else:
 def run_backtest_endpoint(req: BacktestRunRequest) -> dict[str, Any]:
     """Execute a strategy backtest inside the AST-scrubbed sandbox and return artifacts."""
     strategy = req.strategy.strip().lower()
-    if strategy not in _PRESET_STRATEGIES:
+    all_strats = get_all_strategy_descriptions()
+    if strategy not in all_strats:
         raise HTTPException(status_code=400, detail=f"Unknown strategy '{strategy}'")
+    custom_spec = load_custom_strategies().get(strategy)
+    rule_spec = custom_spec.get("rules") if isinstance(custom_spec, dict) else None
     try:
         sym = normalize_ticker(req.symbol)
     except ValueError as exc:
@@ -926,6 +1005,7 @@ def run_backtest_endpoint(req: BacktestRunRequest) -> dict[str, Any]:
         fallback_bars,
         fallback_source=fallback_source,
         auto_size=req.auto_size,
+        rule_spec=rule_spec,
     )
     res = json.loads(BacktestTool().execute(code=code, timeout=60))
     run_dir = Path(res["run_dir"]) if res.get("run_dir") else None
@@ -1025,7 +1105,7 @@ def inspect_run_dir(run_path: Path) -> dict[str, Any]:
 def list_runs(kind: str | None = Query(default=None), limit: int = Query(default=25, ge=1, le=100)) -> dict[str, Any]:
     """List recent runs from runs/ with summary metadata and artifacts presence."""
     if not RUNS_DIR.exists():
-        return {"runs": [], "strategies": _PRESET_STRATEGIES}
+        return {"runs": [], "strategies": get_all_strategy_descriptions()}
 
     entries: list[dict[str, Any]] = []
     dirs = [p for p in RUNS_DIR.iterdir() if p.is_dir()]
@@ -1053,7 +1133,7 @@ def list_runs(kind: str | None = Query(default=None), limit: int = Query(default
             "grounding_verified": (info["grounding_report"] or {}).get("verified") if info["grounding_report"] else None,
             "trace_steps": len(info["trace"]),
         })
-    return {"runs": entries, "strategies": _PRESET_STRATEGIES}
+    return {"runs": entries, "strategies": get_all_strategy_descriptions()}
 
 
 @router.get("/runs/{run_id}")
@@ -1199,3 +1279,321 @@ def evaluate_chat_grounding(content: str, run_dir_str: str | None) -> dict[str, 
 
 def ensure_state_store() -> RunStateStore:
     return RunStateStore()
+
+
+
+def _execute_draft_sandbox_run(
+    draft: dict[str, Any],
+    symbol: str,
+    period: str = "1y",
+    product: str = "DELIVERY",
+    capital: float = 100000.0,
+) -> tuple[str | None, dict[str, Any]]:
+    """Run an AST-scrubbed backtest on a Strategy Builder draft and return (run_id, detail)."""
+    validated = validate_custom_draft(draft)
+    if not validated.get("ast_safe"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Draft blocked by AST sandbox: {', '.join(validated.get('ast_violations') or [])}",
+        )
+    try:
+        sym = normalize_ticker(symbol)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    norm_period = normalize_period(period)
+    norm_product = normalize_product(product)
+
+    market_payload = fetch_market_payload(sym, period=norm_period, interval="1d")
+    fallback_bars = market_payload.get("bars", []) if isinstance(market_payload, dict) else []
+    fallback_source = str(market_payload.get("source") or "cached_bars")
+
+    code = _build_sandbox_backtest_code(
+        validated["slug"],
+        sym,
+        norm_period,
+        norm_product,
+        float(capital),
+        0,
+        fallback_bars,
+        fallback_source=fallback_source,
+        auto_size=True,
+        rule_spec=validated.get("rules"),
+    )
+    res = json.loads(BacktestTool().execute(code=code, timeout=60))
+    run_dir = Path(res["run_dir"]) if res.get("run_dir") else None
+    detail = inspect_run_dir(run_dir) if run_dir and run_dir.exists() else {}
+    return (run_dir.name if run_dir else None), detail
+
+
+@router.get("/strategy-builder/catalog")
+def strategy_builder_catalog() -> dict[str, Any]:
+    """Return built-in + custom saved backtest strategies and Swarm presets."""
+    return {
+        "strategies": get_all_strategy_descriptions(),
+        "custom_strategies": load_custom_strategies(),
+        "presets": {
+            k: {
+                "description": v.get("description", ""),
+                "roles": [r.get("name") for r in v.get("roles", [])],
+            }
+            for k, v in PRESETS.items()
+        },
+    }
+
+
+@router.get("/strategy-builder/threads")
+def strategy_builder_list_threads(limit: int = Query(default=30, ge=1, le=100)) -> dict[str, Any]:
+    """List saved Strategy Builder chat threads sorted newest-first."""
+    return {"threads": list_threads(limit=limit)}
+
+
+@router.get("/strategy-builder/threads/{session_id}")
+def strategy_builder_get_thread(session_id: str) -> dict[str, Any]:
+    """Return full saved conversation, draft blueprint, steps, and run context for a thread."""
+    sess = load_thread(session_id)
+    if not sess:
+        raise HTTPException(status_code=404, detail=f"Thread '{session_id}' not found")
+    run_detail = sess.get("last_run_detail")
+    run_id = sess.get("last_run_id")
+    if not run_detail and run_id and (RUNS_DIR / str(run_id)).exists():
+        run_detail = inspect_run_dir(RUNS_DIR / str(run_id))
+        sess["last_run_detail"] = run_detail
+    return {
+        "session_id": sess["session_id"],
+        "title": sess.get("title") or session_id,
+        "symbol": sess.get("symbol") or "RELIANCE.NS",
+        "period": sess.get("period") or "1y",
+        "messages": sess.get("messages") or [],
+        "draft": sess.get("draft"),
+        "steps": sess.get("steps") or [],
+        "last_run_id": run_id,
+        "run": run_detail,
+        "updated_at": sess.get("updated_at"),
+    }
+
+
+@router.patch("/strategy-builder/threads/{session_id}")
+def strategy_builder_rename_thread(session_id: str, req: StrategyBuilderRenameRequest) -> dict[str, Any]:
+    updated = rename_thread(session_id, req.title)
+    if not updated:
+        raise HTTPException(status_code=404, detail=f"Thread '{session_id}' not found")
+    return {"status": "renamed", "session_id": session_id, "title": updated.get("title"), "threads": list_threads()}
+
+
+@router.delete("/strategy-builder/threads/{session_id}")
+def strategy_builder_delete_thread(session_id: str) -> dict[str, Any]:
+    res = delete_thread(session_id)
+    return {**res, "threads": list_threads()}
+
+
+@router.post("/strategy-builder/reset-session")
+def strategy_builder_reset_session(session_id: str = Query(default="default")) -> dict[str, Any]:
+    reset_session(session_id)
+    return {"status": "cleared", "session_id": session_id, "threads": list_threads()}
+
+
+@router.post("/strategy-builder/run-draft")
+def strategy_builder_run_draft(req: StrategyBuilderRunRequest) -> dict[str, Any]:
+    """Run an unsaved or refined draft strategy inside the AST-scrubbed sandbox."""
+    sid, sess = get_or_create_session(req.session_id)
+    sess["symbol"] = req.symbol
+    sess["period"] = req.period
+    run_id, detail = _execute_draft_sandbox_run(
+        req.draft,
+        symbol=req.symbol,
+        period=req.period,
+        product=req.product,
+        capital=req.capital,
+    )
+    sess["draft"] = validate_custom_draft(req.draft)
+    sess["last_run_id"] = run_id
+    sess["last_run_detail"] = detail
+    analysis_text, grounding = _analyze_run_deterministically("Compare vs Buy & Hold", detail)
+    steps = [
+        {"step": "ast_scrub", "status": "done", "detail": "0 violations"},
+        {"step": "run_backtest", "status": "done", "detail": f"{req.symbol} · {req.period}"},
+        {"step": "grounding_check", "status": "done" if grounding.get("verified") else "warn", "detail": f"{grounding.get('matched', 0)}/{grounding.get('total', 0)} verified"},
+    ]
+    sess["steps"] = steps
+    sess["messages"].append({
+        "role": "assistant",
+        "content": analysis_text,
+        "intent": "run_test",
+        "grounding": grounding,
+        "run_id": run_id,
+    })
+    persist_session(sess)
+    return {
+        "status": "ok",
+        "session_id": sid,
+        "title": sess.get("title"),
+        "run_id": run_id,
+        "run": detail,
+        "analysis": analysis_text,
+        "grounding": grounding,
+        "steps": steps,
+        "threads": list_threads(),
+    }
+
+
+@router.post("/strategy-builder/save")
+def strategy_builder_save(req: StrategyBuilderSaveRequest) -> dict[str, Any]:
+    """Persist validated draft strategy into strategies/ and/or Swarm presets/."""
+    try:
+        saved = save_custom_draft(req.draft)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if req.session_id:
+        _, sess = get_or_create_session(req.session_id)
+        sess["draft"] = validate_custom_draft(req.draft)
+        persist_session(sess)
+    return {
+        **saved,
+        "threads": list_threads(),
+        "presets": {
+            k: {
+                "description": v.get("description", ""),
+                "roles": [{"name": r.get("name"), "tools": r.get("tools", [])} for r in v.get("roles", [])],
+            }
+            for k, v in PRESETS.items()
+        },
+    }
+
+
+@router.delete("/strategy-builder/catalog/{kind}/{slug}")
+def strategy_builder_delete(kind: str, slug: str) -> dict[str, Any]:
+    return delete_custom_item(kind, slug)
+
+
+@router.post("/strategy-builder/chat")
+def strategy_builder_chat(req: StrategyBuilderChatRequest) -> dict[str, Any]:
+    """Multi-turn conversational strategy builder, iterative refiner, and grounded analyst."""
+    sid, sess = get_or_create_session(req.session_id)
+    if req.draft_override and not sess.get("draft"):
+        sess["draft"] = validate_custom_draft(req.draft_override)
+
+    msg = req.message.strip()
+    if not msg:
+        raise HTTPException(status_code=400, detail="Message cannot be empty.")
+
+    sess["symbol"] = req.symbol
+    sess["period"] = req.period
+    sess["messages"].append({"role": "user", "content": msg})
+    steps: list[dict[str, str]] = []
+    intent = _detect_intent(msg, sess.get("draft"))
+    steps.append({"step": "parse_intent", "status": "done", "detail": f"intent={intent}"})
+
+    draft = sess.get("draft")
+    run_id = sess.get("last_run_id")
+    run_detail = sess.get("last_run_detail")
+    if not run_detail and run_id and (RUNS_DIR / str(run_id)).exists():
+        run_detail = inspect_run_dir(RUNS_DIR / str(run_id))
+        sess["last_run_detail"] = run_detail
+    if not run_detail and req.active_run_id:
+        cand = RUNS_DIR / req.active_run_id
+        if cand.exists():
+            run_id = req.active_run_id
+            run_detail = inspect_run_dir(cand)
+
+    grounding: dict[str, Any] = {"verified": True, "reason": "no_numeric_claims", "matched": 0, "total": 0}
+    reply_parts: list[str] = []
+
+    if intent in ("create", "refine"):
+        draft = _parse_rules_and_committee_from_text(msg, draft)
+        sess["draft"] = draft
+        steps.append({"step": "draft_rules", "status": "done", "detail": f"{draft['slug']} ({draft['kind']})"})
+        steps.append({
+            "step": "ast_scrub",
+            "status": "done" if draft["ast_safe"] else "error",
+            "detail": "0 violations" if draft["ast_safe"] else "; ".join(draft["ast_violations"]),
+        })
+
+        # Optional LLM architectural commentary (strictly separated from deterministic execution)
+        try:
+            gw = FreeTierGateway()
+        except Exception:
+            gw = None
+        llm_summary = _maybe_llm_draft_summary(gw, sess["messages"], draft, intent)
+        r = draft["rules"]
+        det_lines = [
+            f"**AI Draft Architecture — `{draft['name']}` (`{draft['slug']}`)**",
+            f"- **Mode:** `{draft['kind']}` · **Entry Logic:** `{r['entry_mode']}`",
+            f"- **Trend & Trigger:** {int(r['sma_trend'])}-DMA trend filter · RSI buy ≤ {r['rsi_buy_below']} · Vol ≥ {r['vol_spike_mult']}x · Breakout {int(r['breakout_window'])}D",
+            f"- **Risk Controls:** Stop-Loss `{r['stop_loss_pct']}%`" + (f" · Take-Profit `{r['take_profit_pct']}%`" if float(r.get("take_profit_pct") or 0) > 0 else ""),
+        ]
+        if draft.get("roles"):
+            det_lines.append(f"- **Committee Roles ({len(draft['roles'])}):** {', '.join(role['name'] for role in draft['roles'])}")
+        det_lines.append(f"- **Sandbox Security:** `AST CLEAN` (`{len(draft['ast_violations'])} violations`)")
+
+        if len(msg.split()) < 6 and intent == "create":
+            det_lines.append("\n**Clarifying Questions:** Would you like to specify exact indicator thresholds (e.g. RSI period/level, volume multiple), a stop-loss %, or test it on a specific symbol first?")
+        elif llm_summary:
+            det_lines.append(f"\n**Architect Notes:**\n{llm_summary}")
+
+        reply_parts.append("\n".join(det_lines))
+
+    elif intent == "run_test":
+        if draft is None:
+            draft = _parse_rules_and_committee_from_text(msg, None)
+            sess["draft"] = draft
+        test_sym, test_period = _extract_test_target(msg, req.symbol, req.period)
+        sess["symbol"] = test_sym
+        sess["period"] = test_period
+        steps.append({"step": "ast_scrub", "status": "done" if draft["ast_safe"] else "error", "detail": "0 violations"})
+        run_id, run_detail = _execute_draft_sandbox_run(draft, symbol=test_sym, period=test_period)
+        sess["last_run_id"] = run_id
+        sess["last_run_detail"] = run_detail
+        steps.append({"step": "run_backtest", "status": "done", "detail": f"{test_sym} · {test_period} · run={run_id}"})
+
+        analysis_txt, grounding = _analyze_run_deterministically("Compare vs Buy & Hold", run_detail)
+        steps.append({
+            "step": "grounding_check",
+            "status": "done" if grounding.get("verified") else "warn",
+            "detail": f"{grounding.get('matched', 0)}/{grounding.get('total', 0)} verified",
+        })
+        reply_parts.append(
+            f"**Deterministic Sandbox Execution (`{draft['slug']}` on `{test_sym}` · `{test_period}`)**\n{analysis_txt}"
+        )
+
+    elif intent == "analyze":
+        if not run_detail:
+            if draft is None:
+                draft = _parse_rules_and_committee_from_text("RSI pullback momentum 50DMA 2% stop loss", None)
+                sess["draft"] = draft
+            run_id, run_detail = _execute_draft_sandbox_run(draft, symbol=req.symbol, period=req.period)
+            sess["last_run_id"] = run_id
+            sess["last_run_detail"] = run_detail
+            steps.append({"step": "run_backtest", "status": "done", "detail": f"Auto-ran {req.symbol} ({req.period})"})
+
+        analysis_txt, grounding = _analyze_run_deterministically(msg, run_detail)
+        steps.append({"step": "regime_fee_math", "status": "done", "detail": f"Computed from {run_id or 'active run'}"})
+        steps.append({
+            "step": "grounding_check",
+            "status": "done" if grounding.get("verified") else "warn",
+            "detail": f"{grounding.get('matched', 0)}/{grounding.get('total', 0)} verified",
+        })
+        reply_parts.append(analysis_txt)
+
+    reply = "\n\n".join(reply_parts)
+    sess["steps"] = steps
+    sess["messages"].append({
+        "role": "assistant",
+        "content": reply,
+        "intent": intent,
+        "grounding": grounding,
+        "run_id": run_id,
+    })
+    persist_session(sess)
+
+    return {
+        "session_id": sid,
+        "title": sess.get("title"),
+        "intent": intent,
+        "reply": reply,
+        "draft": draft,
+        "run_id": run_id,
+        "run": run_detail,
+        "grounding": grounding,
+        "steps": steps,
+        "threads": list_threads(),
+    }

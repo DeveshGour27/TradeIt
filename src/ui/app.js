@@ -36,7 +36,15 @@
     searchResults: [],
     searchFocusIdx: -1,
     searchTimer: null,
+    builderSessionId: "default",
+    builderDraft: null,
+    builderRunId: null,
+    builderBusy: false,
   };
+
+  function newThreadId() {
+    return `thread_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  }
 
   const UI_STATE_KEY = "tradeit_workstation_ui_v1";
 
@@ -50,6 +58,7 @@
           interval: state.interval,
           activeView: state.activeView,
           activeDeckTab: state.activeDeckTab,
+          builderSessionId: state.builderSessionId,
         })
       );
       const url = new URL(window.location.href);
@@ -74,10 +83,17 @@
       if (saved.activeView === "trading" || saved.activeView === "research") {
         state.activeView = saved.activeView;
       }
-      if (["live-signal", "backtest", "swarm"].includes(saved.activeDeckTab)) {
+      if (["live-signal", "backtest", "swarm", "builder"].includes(saved.activeDeckTab)) {
         state.activeDeckTab = saved.activeDeckTab;
       }
-    } catch {}
+      if (saved.builderSessionId && typeof saved.builderSessionId === "string" && saved.builderSessionId !== "default") {
+        state.builderSessionId = saved.builderSessionId;
+      } else {
+        state.builderSessionId = newThreadId();
+      }
+    } catch {
+      state.builderSessionId = newThreadId();
+    }
 
     // Sync DOM inputs & labels immediately before initial fetch
     const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
@@ -91,6 +107,7 @@
     setTxt("active-sym-exchange", inferExchangeBadge(state.symbol));
     setTxt("research-active-sym-pill", `ACTIVE: ${state.symbol}`);
     setTxt("deck-sync-label", `SYNCED TO ${state.symbol}`);
+    setTxt("btn-sb-test-draft", `Test on ${state.symbol}`);
 
     document.querySelectorAll("#period-tabs .period-tab").forEach((t) => {
       t.classList.toggle("active", t.dataset.period === state.period);
@@ -124,7 +141,7 @@
   }
 
   function switchDeckTab(tabName, opts = {}) {
-    const valid = ["live-signal", "backtest", "swarm"].includes(tabName) ? tabName : "live-signal";
+    const valid = ["live-signal", "backtest", "swarm", "builder"].includes(tabName) ? tabName : "live-signal";
     state.activeDeckTab = valid;
     document.querySelectorAll("#deck-tabs .deck-tab").forEach((b) => {
       const on = b.dataset.deck === valid;
@@ -731,6 +748,8 @@
       if (pillSym) pillSym.textContent = `ACTIVE: ${state.symbol}`;
       const deckSync = document.getElementById("deck-sync-label");
       if (deckSync) deckSync.textContent = `SYNCED TO ${state.symbol}`;
+      const sbTestBtn = document.getElementById("btn-sb-test-draft");
+      if (sbTestBtn) sbTestBtn.textContent = `Test on ${state.symbol}`;
       const tsStr = new Date().toLocaleTimeString("en-IN", {
         timeZone: "Asia/Kolkata",
         hour12: false,
@@ -1985,6 +2004,8 @@
           switchDeckTab("backtest", { scroll: true });
         } else if (sec === "swarm") {
           switchDeckTab("swarm", { scroll: true });
+        } else if (sec === "builder") {
+          switchDeckTab("builder", { scroll: true });
         } else {
           document.getElementById("terminal")?.scrollIntoView({ behavior: "smooth", block: "start" });
         }
@@ -2184,6 +2205,36 @@
         positionAuditSlider();
         renderAuditTable();
       });
+    });
+
+    document.getElementById("sb-chat-form")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const inp = document.getElementById("sb-input");
+      const val = inp?.value || "";
+      if (val.trim()) {
+        inp.value = "";
+        sendBuilderMessage(val);
+      }
+    });
+    document.querySelectorAll("#sb-quick-chips [data-sb-prompt]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        sendBuilderMessage(btn.getAttribute("data-sb-prompt") || "");
+      });
+    });
+    document.getElementById("btn-sb-reset")?.addEventListener("click", resetBuilderThread);
+    document.getElementById("btn-sb-test-draft")?.addEventListener("click", testBuilderDraft);
+    document.getElementById("btn-sb-save-draft")?.addEventListener("click", saveBuilderDraft);
+    document.getElementById("btn-sb-tab-rules")?.addEventListener("click", () => {
+      document.getElementById("btn-sb-tab-rules")?.classList.add("btn-ink");
+      document.getElementById("btn-sb-tab-code")?.classList.remove("btn-ink");
+      document.getElementById("sb-rules-view").style.display = "flex";
+      document.getElementById("sb-code-view").style.display = "none";
+    });
+    document.getElementById("btn-sb-tab-code")?.addEventListener("click", () => {
+      document.getElementById("btn-sb-tab-code")?.classList.add("btn-ink");
+      document.getElementById("btn-sb-tab-rules")?.classList.remove("btn-ink");
+      document.getElementById("sb-rules-view").style.display = "none";
+      document.getElementById("sb-code-view").style.display = "block";
     });
 
     document.getElementById("btn-ask-symbol").addEventListener("click", () => {
@@ -2451,6 +2502,422 @@
     }
   }
 
+  // -----------------------------------------------------------------------
+  // CONVERSATIONAL STRATEGY BUILDER & ANALYST
+  // -----------------------------------------------------------------------
+  function syncStrategyAndPresetDropdowns(strategiesMap, presetsMap) {
+    const btSel = document.getElementById("bt-strategy");
+    if (btSel && strategiesMap && typeof strategiesMap === "object") {
+      const prevVal = btSel.value;
+      btSel.innerHTML = Object.entries(strategiesMap)
+        .map(([k, desc]) => `<option value="${escapeHtml(k)}">${escapeHtml(desc || k)}</option>`)
+        .join("");
+      if (prevVal && strategiesMap[prevVal]) btSel.value = prevVal;
+    }
+
+    const swSel = document.getElementById("swarm-preset");
+    if (swSel && presetsMap && typeof presetsMap === "object") {
+      const prevSw = swSel.value;
+      Object.entries(presetsMap).forEach(([k, v]) => {
+        _presetsDetail[k] = v;
+      });
+      swSel.innerHTML = Object.entries(presetsMap)
+        .map(([k, v]) => `<option value="${escapeHtml(k)}">${escapeHtml(k)} — ${escapeHtml(v.description || "")}</option>`)
+        .join("");
+      if (prevSw && presetsMap[prevSw]) swSel.value = prevSw;
+    }
+  }
+
+  function renderBuilderThreads(threads) {
+    const strip = document.getElementById("sb-threads-strip");
+    if (!strip) return;
+    const arr = Array.isArray(threads) ? threads : [];
+    if (!arr.length) {
+      strip.innerHTML = '<span class="panel-meta" style="color:var(--ink-muted);">Current thread auto-saves on first message.</span>';
+      return;
+    }
+    strip.innerHTML = arr
+      .map((t) => {
+        const active = t.session_id === state.builderSessionId;
+        const cnt = Number(t.message_count || 0);
+        return `
+          <div class="sb-thread-pill ${active ? "active" : ""}" data-sb-thread="${escapeHtml(t.session_id)}" title="${escapeHtml(t.title || t.session_id)} (${cnt} msgs)">
+            <span>${escapeHtml(t.title || t.session_id)}</span>
+            <span style="color:var(--ink-muted); font-size:0.65rem;">(${cnt})</span>
+            <button type="button" class="sb-thread-del" data-sb-del-thread="${escapeHtml(t.session_id)}" title="Delete thread">×</button>
+          </div>
+        `;
+      })
+      .join("");
+
+    strip.querySelectorAll("[data-sb-thread]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        if (e.target.closest("[data-sb-del-thread]")) return;
+        const sid = el.getAttribute("data-sb-thread");
+        if (sid) switchBuilderThread(sid);
+      });
+    });
+
+    strip.querySelectorAll("[data-sb-del-thread]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const sid = btn.getAttribute("data-sb-del-thread");
+        if (!sid) return;
+        try {
+          const res = await api(`/api/strategy-builder/threads/${encodeURIComponent(sid)}`, { method: "DELETE" });
+          const remaining = res.threads || [];
+          renderBuilderThreads(remaining);
+          if (sid === state.builderSessionId) {
+            if (remaining.length) await switchBuilderThread(remaining[0].session_id);
+            else startNewBuilderThread();
+          }
+        } catch (err) {
+          console.error("Failed deleting thread", err);
+        }
+      });
+    });
+  }
+
+  async function switchBuilderThread(sessionId) {
+    if (!sessionId) return;
+    try {
+      const data = await api(`/api/strategy-builder/threads/${encodeURIComponent(sessionId)}`);
+      state.builderSessionId = data.session_id;
+      state.builderDraft = data.draft || null;
+      state.builderRunId = data.last_run_id || null;
+      saveUiState();
+
+      const list = document.getElementById("sb-messages");
+      if (list) {
+        list.innerHTML = "";
+        const msgs = data.messages || [];
+        if (!msgs.length) {
+          list.innerHTML = `
+            <div class="sb-msg assistant">
+              <div class="sb-msg-head"><span class="tag green">AI ARCHITECT</span><span class="panel-meta">READY</span></div>
+              <div class="sb-msg-body">Restored empty thread. Send a message to start designing rules or committees.</div>
+            </div>
+          `;
+        } else {
+          msgs.forEach((m) => {
+            if (m.role === "user") {
+              appendBuilderMessage("user", m.content || "");
+            } else {
+              appendBuilderMessage("assistant", m.content || "", {
+                isDeterministic: m.intent === "run_test" || m.intent === "analyze",
+                grounding: m.grounding,
+                runId: m.run_id,
+              });
+            }
+          });
+        }
+      }
+      renderBuilderDraft(data.draft || null);
+      renderBuilderSteps(data.steps || []);
+      document.getElementById("sb-save-feedback")?.classList.remove("visible");
+
+      const listRes = await api("/api/strategy-builder/threads");
+      renderBuilderThreads(listRes.threads || []);
+    } catch (err) {
+      console.error("Failed switching thread", err);
+    }
+  }
+
+  function startNewBuilderThread() {
+    state.builderSessionId = newThreadId();
+    state.builderDraft = null;
+    state.builderRunId = null;
+    saveUiState();
+    renderBuilderDraft(null);
+    renderBuilderSteps([]);
+    const list = document.getElementById("sb-messages");
+    if (list) {
+      list.innerHTML = `
+        <div class="sb-msg assistant">
+          <div class="sb-msg-head"><span class="tag green">AI ARCHITECT</span><span class="panel-meta">NEW THREAD</span></div>
+          <div class="sb-msg-body">Started a fresh Strategy Builder thread (previous threads remain saved above). Describe a rule-based strategy or Bull/Bear committee to begin.</div>
+        </div>
+      `;
+    }
+    document.getElementById("sb-save-feedback")?.classList.remove("visible");
+    api("/api/strategy-builder/threads")
+      .then((res) => renderBuilderThreads(res.threads || []))
+      .catch(() => {});
+  }
+
+  async function loadBuilderCatalog() {
+    try {
+      const [cat, thRes] = await Promise.all([
+        api("/api/strategy-builder/catalog"),
+        api("/api/strategy-builder/threads"),
+      ]);
+      const fullPresets = {};
+      Object.entries(cat.presets || {}).forEach(([k, v]) => {
+        fullPresets[k] = {
+          description: v.description || "",
+          roles: (v.roles || []).map((rn) =>
+            typeof rn === "string" ? { name: rn, tools: [] } : rn
+          ),
+        };
+      });
+      syncStrategyAndPresetDropdowns(cat.strategies, fullPresets);
+      const threads = thRes.threads || [];
+      renderBuilderThreads(threads);
+      // Automatically revisit saved thread context if active sessionId is stored in SQLite
+      const match = threads.find((t) => t.session_id === state.builderSessionId);
+      if (match) {
+        await switchBuilderThread(match.session_id);
+      } else if (!threads.some((t) => t.session_id === state.builderSessionId) && threads.length && !state.builderDraft) {
+        // Keep fresh thread if user didn't pick one, or let pills sit ready above
+      }
+    } catch (err) {
+      console.error("Failed loading builder catalog", err);
+    }
+  }
+
+  function renderBuilderSteps(steps) {
+    const list = document.getElementById("sb-steps-list");
+    const cnt = document.getElementById("sb-steps-count");
+    if (!list) return;
+    const arr = Array.isArray(steps) ? steps : [];
+    if (cnt) cnt.textContent = `${arr.length} step${arr.length === 1 ? "" : "s"}`;
+    if (!arr.length) {
+      list.innerHTML = '<span class="panel-meta" style="color:var(--ink-muted);">Waiting for prompt...</span>';
+      return;
+    }
+    list.innerHTML = arr
+      .map((s) => `<span class="sb-step-pill ${s.status === "done" ? "done" : ""}"><strong>${escapeHtml(s.step)}</strong> · ${escapeHtml(s.detail || "")}</span>`)
+      .join("");
+  }
+
+  function renderBuilderDraft(draft) {
+    state.builderDraft = draft || null;
+    const slugEl = document.getElementById("sb-draft-slug");
+    const kindEl = document.getElementById("sb-draft-kind");
+    const astEl = document.getElementById("sb-ast-tag");
+    const nameEl = document.getElementById("sb-draft-name");
+    const descEl = document.getElementById("sb-draft-desc");
+    const rulesEl = document.getElementById("sb-rules-view");
+    const codeEl = document.getElementById("sb-code-view");
+    const testBtn = document.getElementById("btn-sb-test-draft");
+    const saveBtn = document.getElementById("btn-sb-save-draft");
+
+    if (!draft) {
+      if (slugEl) slugEl.textContent = "NO DRAFT ACTIVE";
+      if (kindEl) { kindEl.textContent = "--"; kindEl.className = "tag"; }
+      if (astEl) astEl.style.display = "none";
+      if (nameEl) nameEl.textContent = "Start chatting to compose a blueprint";
+      if (descEl) descEl.textContent = "Rules, committee roles, and AST-safe Python code update live as you refine.";
+      if (rulesEl) rulesEl.innerHTML = '<div class="panel-meta" style="color:var(--ink-muted);">No rules drafted yet.</div>';
+      if (codeEl) codeEl.textContent = "# Strategy code / committee YAML appears here once drafted.";
+      if (testBtn) testBtn.disabled = true;
+      if (saveBtn) saveBtn.disabled = true;
+      return;
+    }
+
+    if (slugEl) slugEl.textContent = `SLUG: ${draft.slug}`;
+    if (kindEl) {
+      kindEl.textContent = String(draft.kind || "rule").toUpperCase();
+      kindEl.className = "tag green";
+    }
+    if (astEl) {
+      astEl.style.display = "inline-flex";
+      astEl.className = `tag ${draft.ast_safe ? "green" : "clay"}`;
+      astEl.textContent = draft.ast_safe ? "AST CLEAN" : "AST BLOCKED";
+    }
+    if (nameEl) nameEl.textContent = draft.name || draft.slug;
+    if (descEl) descEl.textContent = draft.description || "";
+    if (testBtn) testBtn.disabled = !draft.ast_safe || draft.kind === "swarm_preset";
+    if (saveBtn) saveBtn.disabled = !draft.ast_safe;
+
+    if (rulesEl) {
+      const r = draft.rules || {};
+      const rows = [
+        ["Entry Mode", r.entry_mode],
+        ["Trend Filter", `${r.sma_trend}-DMA`],
+        ["RSI Buy <=", r.rsi_buy_below],
+        ["Vol Spike >=", `${r.vol_spike_mult}x`],
+        ["Breakout Win", `${r.breakout_window}D`],
+        ["Stop-Loss", `${r.stop_loss_pct}%`],
+      ];
+      const kvHtml = `<div class="sb-kv-grid">${rows.map(([k, v]) => `<div class="sb-kv-row"><span style="color:var(--ink-muted);">${escapeHtml(k)}</span><strong>${escapeHtml(String(v ?? "--"))}</strong></div>`).join("")}</div>`;
+      const rolesHtml = (draft.roles || [])
+        .map((role) => `<div class="sb-role-mini"><strong>${escapeHtml(role.name)}</strong>: ${escapeHtml(String(role.system_prompt || "").slice(0, 140))}...</div>`)
+        .join("");
+      rulesEl.innerHTML = kvHtml + rolesHtml;
+    }
+
+    if (codeEl) {
+      codeEl.textContent = draft.generated_code || draft.generated_yaml || "# No preview available";
+    }
+  }
+
+  function appendBuilderMessage(role, htmlOrText, meta = {}) {
+    const list = document.getElementById("sb-messages");
+    if (!list) return;
+    const div = document.createElement("div");
+    div.className = `sb-msg ${role}`;
+    if (role === "user") {
+      div.innerHTML = `
+        <div class="sb-msg-head"><span class="tag">USER</span></div>
+        <div class="sb-msg-body">${escapeHtml(htmlOrText)}</div>
+      `;
+    } else {
+      const gr = meta.grounding;
+      const badgeTxt = meta.isDeterministic ? "DETERMINISTIC SANDBOX MATH" : "AI ARCHITECT";
+      const badgeCls = meta.isDeterministic ? "green" : "amber";
+      const grPill = gr && gr.total > 0
+        ? `<span class="tag ${gr.verified ? "green" : "clay"}">${gr.verified ? `VERIFIED (${gr.matched}/${gr.total})` : "UNVERIFIED"}</span>`
+        : "";
+      div.innerHTML = `
+        <div class="sb-msg-head">
+          <div style="display:flex; gap:6px; align-items:center;">
+            <span class="tag ${badgeCls}">${badgeTxt}</span>
+            ${grPill}
+          </div>
+          <span class="panel-meta mono">${escapeHtml(meta.runId ? `run:${meta.runId}` : "")}</span>
+        </div>
+        <div class="sb-msg-body role-report" style="border:none; background:transparent; padding:0; max-height:none;">${formatReportHtml(htmlOrText)}</div>
+      `;
+    }
+    list.appendChild(div);
+    list.scrollTop = list.scrollHeight;
+  }
+
+  async function sendBuilderMessage(text) {
+    const msg = (text || "").trim();
+    if (!msg || state.builderBusy) return;
+    state.builderBusy = true;
+    const sendBtn = document.getElementById("btn-sb-send");
+    if (sendBtn) { sendBtn.disabled = true; sendBtn.textContent = "Thinking..."; }
+    appendBuilderMessage("user", msg);
+    document.getElementById("sb-save-feedback")?.classList.remove("visible");
+
+    try {
+      const res = await api("/api/strategy-builder/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          session_id: state.builderSessionId,
+          message: msg,
+          symbol: state.symbol,
+          period: ["1d", "5d"].includes(state.period) ? "1y" : state.period,
+          active_run_id: state.builderRunId || state.selectedRunId,
+          draft_override: state.builderDraft,
+        }),
+      });
+      state.builderSessionId = res.session_id || state.builderSessionId;
+      saveUiState();
+      if (res.draft) renderBuilderDraft(res.draft);
+      if (res.steps) renderBuilderSteps(res.steps);
+      if (res.threads) renderBuilderThreads(res.threads);
+      if (res.run_id) {
+        state.builderRunId = res.run_id;
+        await loadBacktestRuns(res.run_id);
+      }
+
+      const grTag = document.getElementById("sb-grounding-tag");
+      const gr = res.grounding || {};
+      if (grTag) {
+        grTag.className = `tag ${gr.verified ? "green" : "clay"}`;
+        grTag.textContent = gr.total > 0 ? `grounding: ${gr.matched}/${gr.total}` : "grounding: verified";
+      }
+      appendBuilderMessage("assistant", res.reply || "", {
+        isDeterministic: res.intent === "run_test" || res.intent === "analyze",
+        grounding: res.grounding,
+        runId: res.run_id,
+      });
+    } catch (err) {
+      appendBuilderMessage("assistant", `Builder error: ${err.message}`, { isDeterministic: false });
+    } finally {
+      state.builderBusy = false;
+      if (sendBtn) { sendBtn.disabled = false; sendBtn.textContent = "Send"; }
+    }
+  }
+
+  async function testBuilderDraft() {
+    if (!state.builderDraft || state.builderBusy) return;
+    state.builderBusy = true;
+    const btn = document.getElementById("btn-sb-test-draft");
+    if (btn) { btn.disabled = true; btn.textContent = "Running Sandbox..."; }
+    try {
+      const testPeriod = ["1d", "5d"].includes(state.period) ? "1y" : state.period;
+      const res = await api("/api/strategy-builder/run-draft", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          session_id: state.builderSessionId,
+          draft: state.builderDraft,
+          symbol: state.symbol,
+          period: testPeriod,
+          product: "DELIVERY",
+          capital: 100000,
+        }),
+      });
+      state.builderRunId = res.run_id;
+      await loadBacktestRuns(res.run_id);
+      if (res.threads) renderBuilderThreads(res.threads);
+      appendBuilderMessage("assistant", res.analysis || "Sandbox run complete.", {
+        isDeterministic: true,
+        grounding: res.grounding,
+        runId: res.run_id,
+      });
+      renderBuilderSteps([
+        { step: "ast_scrub", status: "done", detail: "0 violations" },
+        { step: "run_backtest", status: "done", detail: `${state.symbol} · ${testPeriod}` },
+        { step: "grounding_check", status: "done", detail: `${res.grounding?.matched || 0}/${res.grounding?.total || 0} verified` },
+      ]);
+    } catch (err) {
+      appendBuilderMessage("assistant", `Sandbox execution failed: ${err.message}`, { isDeterministic: true });
+    } finally {
+      state.builderBusy = false;
+      if (btn) { btn.disabled = false; btn.textContent = `Test on ${state.symbol}`; }
+    }
+  }
+
+  async function saveBuilderDraft() {
+    if (!state.builderDraft || state.builderBusy) return;
+    const btn = document.getElementById("btn-sb-save-draft");
+    const fb = document.getElementById("sb-save-feedback");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await api("/api/strategy-builder/save", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          session_id: state.builderSessionId,
+          draft: state.builderDraft,
+        }),
+      });
+      syncStrategyAndPresetDropdowns(res.strategies, res.presets);
+      if (res.threads) renderBuilderThreads(res.threads);
+      const btSel = document.getElementById("bt-strategy");
+      if (btSel && res.strategies?.[res.slug]) btSel.value = res.slug;
+      const swSel = document.getElementById("swarm-preset");
+      if (swSel && res.presets?.[res.slug]) {
+        swSel.value = res.slug;
+        renderPipelineForPreset(res.slug);
+      }
+      if (fb) {
+        fb.classList.remove("err");
+        fb.classList.add("visible", "ok");
+        fb.innerHTML = `<strong>SAVED TO WORKSTATION:</strong> <code>${escapeHtml(res.slug)}</code> registered (${escapeHtml((res.saved_paths || []).join(", "))}). Now selectable in Time-Machine / Swarm.`;
+      }
+    } catch (err) {
+      if (fb) {
+        fb.classList.remove("ok");
+        fb.classList.add("visible", "err");
+        fb.textContent = `Save failed: ${err.message}`;
+      }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function resetBuilderThread() {
+    startNewBuilderThread();
+  }
+
   async function init() {
     restoreUiState();
     bindEvents();
@@ -2471,6 +2938,7 @@
       loadMarket(state.symbol, state.period, state.interval),
       loadBacktestRuns(),
       loadSwarmPresetsAndHistory(),
+      loadBuilderCatalog(),
     ]);
     loadLiveSignal(false);
 
