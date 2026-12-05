@@ -378,6 +378,46 @@ button.sidebar-menu-link {
   stroke-width: 10px !important;
 }
 
+.alloc-summary-card {
+  gap: 8px;
+}
+
+.alloc-summary-card #views-chart {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 230px;
+}
+
+.alloc-legends {
+  margin-top: 0.35rem !important;
+  padding: 0.65rem 0.9rem !important;
+  gap: 1rem !important;
+  border-radius: 14px !important;
+  justify-content: space-between;
+}
+
+.alloc-legend-item {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.alloc-legend-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.alloc-legend-val {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--ink-primary);
+  white-space: nowrap;
+}
+
 /* Match 4-up Ledger KPI cards' aspect ratio (~1.72:1 landscape) to Research Lab's 3-card row */
 #view-trading #ledger > .row:first-of-type .card {
   padding: 1rem 1.25rem !important;

@@ -207,6 +207,8 @@
     const mainTitle = document.getElementById("page-main-title");
     const mainSub = document.getElementById("page-main-subtitle");
     const watchBar = document.getElementById("research-watchlist-bar");
+    const askBtn = document.getElementById("btn-ask-symbol");
+    if (askBtn) askBtn.classList.toggle("d-none", target === "assistant");
 
     Object.entries(views).forEach(([k, el]) => {
       if (!el) return;
@@ -315,13 +317,20 @@
     const cashVal = Math.max(0, Math.round(Number(portfolio.cash || 0)));
     const equityVal = Math.max(0, Math.round(Number(portfolio.positions_value || 0)));
     const totalNav = Math.max(1, Math.round(Number(portfolio.total_nav || cashVal + equityVal)));
+    const cashPct = ((cashVal / totalNav) * 100).toFixed(1);
+    const eqPct = ((equityVal / totalNav) * 100).toFixed(1);
+
+    const cashEl = document.getElementById("alloc-cash-val");
+    const eqEl = document.getElementById("alloc-eq-val");
+    if (cashEl) cashEl.textContent = `₹${cashVal.toLocaleString("en-IN")} · ${cashPct}%`;
+    if (eqEl) eqEl.textContent = `₹${equityVal.toLocaleString("en-IN")} · ${eqPct}%`;
 
     const opts = {
       series: equityVal > 0 ? [cashVal, equityVal] : [cashVal || 1],
       labels: equityVal > 0 ? ["Cash Reserve", "Deployed Equity"] : ["Cash Reserve"],
       chart: {
         type: "donut",
-        height: 205,
+        height: 235,
         fontFamily: "Plus Jakarta Sans, sans-serif",
       },
       colors: equityVal > 0 ? ["#B4F105", "#051C12"] : ["#B4F105"],
@@ -335,8 +344,9 @@
       plotOptions: {
         pie: {
           expandOnClick: true,
+          customScale: 1.05,
           donut: {
-            size: "68%",
+            size: "66%",
             labels: {
               show: true,
               name: { show: true, fontSize: "11px", color: "#6C7E75", offsetY: -4 },
@@ -2125,10 +2135,22 @@
     document.getElementById("mode-btn-trading")?.addEventListener("click", () => switchView("trading"));
     document.getElementById("mode-btn-assistant")?.addEventListener("click", () => switchView("assistant"));
     document.getElementById("btn-back-to-research")?.addEventListener("click", () => switchView("research"));
-    document.getElementById("brand-home-link")?.addEventListener("click", (e) => {
-      e.preventDefault();
-      switchView("research");
-    });
+    const brandHome = document.getElementById("brand-home-link");
+    if (brandHome) {
+      const goTerminal = (e) => {
+        e.preventDefault();
+        closeMobileSidebar();
+        switchView("research");
+        switchDeckTab("live-signal");
+        syncSidebarActive();
+      };
+      brandHome.addEventListener("click", goTerminal);
+      brandHome.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          goTerminal(e);
+        }
+      });
+    }
     window.addEventListener("resize", () => requestAnimationFrame(() => {
       positionModeSlider();
       positionPeriodSlider();
@@ -2370,16 +2392,9 @@
         sendAssistantMessage(val);
       }
     });
-    document.querySelectorAll("#assistant-quick-chips [data-assistant-prompt]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const p = btn.getAttribute("data-assistant-prompt") || "";
-        if (p) sendAssistantMessage(p);
-      });
-    });
 
     document.getElementById("btn-ask-symbol")?.addEventListener("click", () => {
-      switchView("assistant", { skipScroll: true });
-      sendAssistantMessage(`Analyze ${state.symbol} technicals, fundamentals, key levels, and risks.`);
+      switchView("assistant");
     });
     const btnLiveSig = document.getElementById("btn-live-signal");
     if (btnLiveSig) btnLiveSig.addEventListener("click", () => loadLiveSignal(true));
@@ -2786,16 +2801,7 @@
     const arr = Array.isArray(messages) ? messages : [];
     state.assistantHasMessages = arr.length > 0;
     if (!arr.length) {
-      list.innerHTML = `
-        <div class="assistant-msg assistant">
-          <div class="assistant-tools-row">
-            <span class="assistant-tool-pill"><i class="bi bi-stars"></i> Global Workstation Agent</span>
-          </div>
-          <div class="assistant-msg-body">
-            Ask me anything — general finance &amp; trading questions, any NSE/BSE/global ticker(s), paper portfolio &amp; statutory fee checks, live web news, sandboxed backtests, or custom strategies for <strong>Backtest</strong> (added only when you confirm).
-          </div>
-        </div>
-      `;
+      list.innerHTML = "";
       return;
     }
 

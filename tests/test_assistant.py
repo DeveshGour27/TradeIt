@@ -99,7 +99,7 @@ def test_unified_sidebar_html_and_sqlite_thread_lifecycle(monkeypatch, tmp_path)
 
     root = client.get("/")
     assert root.status_code == 200
-    for present in ("sidebar-chat-new", "sidebar-recent-chats", "view-assistant", "assistant-chat-form"):
+    for present in ("sidebar-chat-new", "sidebar-recent-chats", "view-assistant", "assistant-chat-form", "alloc-cash-val", "alloc-eq-val", 'aria-label="Go to Terminal"'):
         assert present in root.text
     for removed in (
         "deck-pane-builder",
@@ -109,6 +109,7 @@ def test_unified_sidebar_html_and_sqlite_thread_lifecycle(monkeypatch, tmp_path)
         "btn-promo-action",
         "btn-assistant-new-top",
         "assistant-context-meta",
+        "assistant-quick-chips",
     ):
         assert removed not in root.text
 

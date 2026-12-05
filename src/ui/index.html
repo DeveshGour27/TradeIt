@@ -14,7 +14,7 @@
 
   <!-- Spark Design System + TradeIt Bridge Styles -->
   <link rel="stylesheet" href="/static/assets/css/main.css" />
-  <link rel="stylesheet" href="/static/styles.css?v=11" />
+  <link rel="stylesheet" href="/static/styles.css?v=12" />
 </head>
 <body>
 
@@ -22,7 +22,7 @@
        START: Spark Sidebar Component (Dark Forest Green)
        ========================================== -->
   <aside class="sidebar-wrapper" id="sidebar">
-    <a href="#terminal" class="sidebar-brand" id="brand-home-link">
+    <a href="#terminal" class="sidebar-brand" id="brand-home-link" role="button" tabindex="0" aria-label="Go to Terminal" title="Go to Terminal" style="cursor:pointer;">
       <img src="/static/assets/images/tradeit-handshake.png" alt="TradeIt" class="sidebar-brand-icon" />
       <span class="tradeit-wordmark">Trade<svg class="tradeit-i-person" viewBox="0 0 30 44" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="i"><circle cx="15" cy="4.8" r="4.1" fill="#B4F105"/><path fill-rule="evenodd" clip-rule="evenodd" d="M11.6 10.8C10.4 10.8 9.3 11.3 8.5 12.1L2.6 18.0C1.8 18.8 1.8 20.1 2.6 20.9L8.2 25.4L9.2 42.8C9.2 43.5 9.8 44 10.5 44H13.0C13.7 44 14.2 43.5 14.3 42.8L14.7 28.0H15.3L15.7 42.8C15.8 43.5 16.3 44 17.0 44H19.5C20.2 44 20.8 43.5 20.8 42.8L21.8 25.4L27.4 20.9C28.2 20.1 28.2 18.8 27.4 18.0L21.5 12.1C20.7 11.3 19.6 10.8 18.4 10.8H11.6ZM9.6 16.4L6.4 19.4L9.3 21.8L9.6 16.4ZM20.4 16.4L20.7 21.8L23.6 19.4L20.4 16.4Z" fill="#B4F105"/></svg>t</span>
     </a>
@@ -258,7 +258,7 @@
         <p class="page-subtitle" id="page-main-subtitle">Single-symbol NSE, BSE, Index &amp; Global analysis, Time-Machine backtester, Swarm committee &amp; Agentic AI Workstation.</p>
       </div>
       <div class="d-flex align-items-center flex-wrap gap-2">
-        <button type="button" class="btn-custom btn-custom-primary btn-custom-sm btn-ask-react" id="btn-ask-symbol" title="Ask Agentic Assistant about the active symbol (⌘K)">
+        <button type="button" class="btn-custom btn-custom-primary btn-custom-sm btn-ask-react" id="btn-ask-symbol" title="Open Agentic Assistant (⌘K)">
           <i class="bi bi-stars"></i>
           <span>Ask Assistant</span>
         </button>
@@ -686,14 +686,20 @@
           </div>
 
           <div class="col-md-6">
-            <div class="card d-flex flex-column justify-content-between mb-0 h-100">
-              <div class="card-header mb-1">
+            <div class="card alloc-summary-card d-flex flex-column justify-content-between mb-0 h-100">
+              <div class="card-header mb-0">
                 <h2 class="card-title">Capital Allocation</h2>
               </div>
               <div id="views-chart"></div>
-              <div class="chart-legends-container">
-                <div class="chart-legend-item"><span class="legend-dot bg-lime-accent"></span><span class="text-muted-green">Cash Reserve</span></div>
-                <div class="chart-legend-item"><span class="legend-dot bg-forest-medium"></span><span class="text-muted-green">Deployed Equity</span></div>
+              <div class="chart-legends-container alloc-legends">
+                <div class="chart-legend-item alloc-legend-item">
+                  <div class="alloc-legend-label"><span class="legend-dot bg-lime-accent"></span><span class="text-muted-green">Cash Reserve</span></div>
+                  <span class="alloc-legend-val" id="alloc-cash-val">--</span>
+                </div>
+                <div class="chart-legend-item alloc-legend-item">
+                  <div class="alloc-legend-label"><span class="legend-dot bg-forest-medium"></span><span class="text-muted-green">Deployed Equity</span></div>
+                  <span class="alloc-legend-val" id="alloc-eq-val">--</span>
+                </div>
               </div>
             </div>
           </div>
@@ -966,14 +972,6 @@
           </div>
         </div>
 
-        <div class="assistant-chips" id="assistant-quick-chips">
-          <button type="button" class="prompt-chip" data-assistant-prompt="Review my paper portfolio holdings, cash, drawdown, and risk exposure.">Portfolio &amp; Risk Brief</button>
-          <button type="button" class="prompt-chip" data-assistant-prompt="List all strategies currently available in the Backtest dropdown.">List Backtest Strategies</button>
-          <button type="button" class="prompt-chip" data-assistant-prompt="Draft an RSI pullback (RSI < 32) + 50-DMA trend strategy with 2x volume surge and 2% stop-loss.">Draft RSI + Vol Strategy</button>
-          <button type="button" class="prompt-chip" data-assistant-prompt="Compare INFY.NS and TCS.NS 6-month trend and key levels.">Compare INFY &amp; TCS</button>
-          <button type="button" class="prompt-chip" data-assistant-prompt="Search recent Indian equity market news and macro catalysts.">Web Market News</button>
-        </div>
-
         <div class="assistant-stream" id="assistant-messages" aria-live="polite"></div>
 
         <form class="assistant-composer" id="assistant-chat-form">
@@ -1056,6 +1054,6 @@
   <script src="/static/assets/libs/apexcharts/apexcharts.min.js"></script>
   <script src="/static/motion.js?v=8"></script>
   <script src="/static/charts.js?v=7"></script>
-  <script src="/static/app.js?v=13"></script>
+  <script src="/static/app.js?v=14"></script>
 </body>
 </html>
