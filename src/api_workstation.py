@@ -6,7 +6,7 @@ import json
 import math
 import shutil
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -19,6 +19,15 @@ from src.swarm.runtime import PRESETS
 from src.tools.backtest import BacktestTool
 from src.tools.market import MarketDataTool, normalize_period, _effective_ttl
 from src.tools.stock_fundamentals import StockFundamentalsTool
+from src.trading.assistant import (
+    confirm_assistant_action,
+    create_new_assistant_thread,
+    delete_assistant_thread,
+    get_assistant_thread,
+    list_assistant_threads,
+    rename_assistant_thread,
+    run_assistant_turn,
+)
 from src.trading.indian_fees import compute_fees, normalize_product
 from src.trading.paper_engine import PaperEngine
 from src.trading.strategy_builder import (
@@ -36,7 +45,6 @@ from src.trading.strategy_builder import (
     load_thread,
     persist_session,
     rename_thread,
-    reset_session,
     save_custom_draft,
     validate_custom_draft,
 )
@@ -553,17 +561,6 @@ def _run_live_signal(symbol: str, period: str = "1d", interval: str | None = Non
         fundamentals=fundamentals,
         portfolio=port_snap,
     )
-
-
-@router.get("/live-signal")
-def get_live_signal(
-    symbol: str = Query(default="RELIANCE.NS"),
-    period: str = Query(default="1d"),
-    interval: str | None = Query(default=None),
-    refresh: bool = Query(default=True),
-) -> dict[str, Any]:
-    """Evaluate live AI-agent BUY/SELL/HOLD signal on current market data."""
-    return _run_live_signal(symbol=symbol, period=period, interval=interval, refresh=refresh)
 
 
 @router.post("/live-signal")
@@ -1328,9 +1325,11 @@ def _execute_draft_sandbox_run(
 @router.get("/strategy-builder/catalog")
 def strategy_builder_catalog() -> dict[str, Any]:
     """Return built-in + custom saved backtest strategies and Swarm presets."""
+    builtin_presets = {"bull_bear_committee", "quant_research", "risk_audit"}
     return {
         "strategies": get_all_strategy_descriptions(),
         "custom_strategies": load_custom_strategies(),
+        "custom_presets": [k for k in PRESETS.keys() if k not in builtin_presets],
         "presets": {
             k: {
                 "description": v.get("description", ""),
@@ -1384,12 +1383,6 @@ def strategy_builder_rename_thread(session_id: str, req: StrategyBuilderRenameRe
 def strategy_builder_delete_thread(session_id: str) -> dict[str, Any]:
     res = delete_thread(session_id)
     return {**res, "threads": list_threads()}
-
-
-@router.post("/strategy-builder/reset-session")
-def strategy_builder_reset_session(session_id: str = Query(default="default")) -> dict[str, Any]:
-    reset_session(session_id)
-    return {"status": "cleared", "session_id": session_id, "threads": list_threads()}
 
 
 @router.post("/strategy-builder/run-draft")
@@ -1447,9 +1440,12 @@ def strategy_builder_save(req: StrategyBuilderSaveRequest) -> dict[str, Any]:
         _, sess = get_or_create_session(req.session_id)
         sess["draft"] = validate_custom_draft(req.draft)
         persist_session(sess)
+    builtin_presets = {"bull_bear_committee", "quant_research", "risk_audit"}
     return {
         **saved,
         "threads": list_threads(),
+        "custom_strategies": load_custom_strategies(),
+        "custom_presets": [k for k in PRESETS.keys() if k not in builtin_presets],
         "presets": {
             k: {
                 "description": v.get("description", ""),
@@ -1597,3 +1593,81 @@ def strategy_builder_chat(req: StrategyBuilderChatRequest) -> dict[str, Any]:
         "steps": steps,
         "threads": list_threads(),
     }
+
+
+class AssistantNewThreadRequest(BaseModel):
+    symbol: str = "RELIANCE.NS"
+    period: str = "6mo"
+
+
+class AssistantRenameRequest(BaseModel):
+    title: str
+
+
+class AssistantSendRequest(BaseModel):
+    session_id: str | None = None
+    message: str
+    symbol: str = ""
+    period: str = "6mo"
+
+
+class AssistantConfirmRequest(BaseModel):
+    session_id: str
+    action_type: Literal["register_strategy", "execute_order", "dismiss_proposal"]
+    proposal_id: str = ""
+
+
+@router.get("/chat/threads")
+def api_assistant_threads(limit: int = Query(30, ge=1, le=100)) -> dict[str, Any]:
+    return {"threads": list_assistant_threads(limit=limit)}
+
+
+@router.post("/chat/threads")
+def api_assistant_new_thread(req: AssistantNewThreadRequest) -> dict[str, Any]:
+    return create_new_assistant_thread(symbol=req.symbol, period=req.period)
+
+
+@router.get("/chat/threads/{session_id}")
+def api_assistant_get_thread(session_id: str) -> dict[str, Any]:
+    sess = get_assistant_thread(session_id)
+    if not sess:
+        raise HTTPException(status_code=404, detail=f"Chat thread '{session_id}' not found.")
+    return sess
+
+
+@router.patch("/chat/threads/{session_id}")
+def api_assistant_rename_thread(session_id: str, req: AssistantRenameRequest) -> dict[str, Any]:
+    sess = rename_assistant_thread(session_id, req.title)
+    if not sess:
+        raise HTTPException(status_code=404, detail=f"Chat thread '{session_id}' not found.")
+    return {"session_id": session_id, "title": sess["title"], "threads": list_assistant_threads()}
+
+
+@router.delete("/chat/threads/{session_id}")
+def api_assistant_delete_thread(session_id: str) -> dict[str, Any]:
+    return delete_assistant_thread(session_id)
+
+
+@router.post("/chat/send")
+def api_assistant_send(req: AssistantSendRequest) -> dict[str, Any]:
+    try:
+        return run_assistant_turn(
+            session_id=req.session_id,
+            message=req.message,
+            symbol=req.symbol,
+            period=req.period,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/chat/confirm-action")
+def api_assistant_confirm(req: AssistantConfirmRequest) -> dict[str, Any]:
+    try:
+        return confirm_assistant_action(
+            session_id=req.session_id,
+            action_type=req.action_type,
+            proposal_id=req.proposal_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

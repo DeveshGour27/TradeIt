@@ -33,7 +33,7 @@ def test_strategy_builder_multi_turn_save_backtest_and_grounded_analysis(monkeyp
     client = TestClient(main_mod.app)
     root = client.get("/")
     assert root.status_code == 200
-    for marker in ("deck-pane-builder", "sb-chat-form", "btn-sb-save-draft", "btn-sb-test-draft"):
+    for marker in ("sidebar-chat-new", "sidebar-recent-chats", "view-assistant", "assistant-chat-form"):
         assert marker in root.text
 
     # 1. Underspecified prompt triggers starter draft + clarifying questions

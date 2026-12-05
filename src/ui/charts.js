@@ -10,50 +10,6 @@
     return el;
   }
 
-  function renderSparkline(svg, values, positive = true) {
-    if (!svg) return;
-    svg.innerHTML = "";
-    if (!values || values.length < 2) return;
-    const w = 260;
-    const h = 28;
-    const min = Math.min(...values);
-    const max = Math.max(...values);
-    const span = max - min || 1;
-    const yFor = (v) => h - 3 - ((v - min) / span) * (h - 6);
-    const pts = values
-      .map((v, i) => {
-        const x = (i / (values.length - 1)) * w;
-        const y = yFor(v);
-        return `${x.toFixed(1)},${y.toFixed(1)}`;
-      })
-      .join(" ");
-    svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
-    svg.setAttribute("preserveAspectRatio", "none");
-    const baseY = yFor(values[0]);
-    svg.appendChild(
-      svgEl("line", {
-        x1: "0",
-        y1: baseY.toFixed(1),
-        x2: String(w),
-        y2: baseY.toFixed(1),
-        stroke: "#c9d2cb",
-        "stroke-width": "1",
-        "stroke-dasharray": "3 3",
-      })
-    );
-    svg.appendChild(
-      svgEl("polyline", {
-        points: pts,
-        fill: "none",
-        stroke: positive ? "#165e39" : "#92322b",
-        "stroke-width": "1.7",
-        "vector-effect": "non-scaling-stroke",
-        "data-draw-path": "1",
-      })
-    );
-    if (window.TradeItMotion) window.TradeItMotion.animateSvgPaths(svg);
-  }
-
   function renderCandleChart(svg, bars, symbol, onHoverBar) {
     if (!svg) return;
     svg.innerHTML = "";
@@ -464,7 +420,6 @@
   }
 
   window.TradeItCharts = {
-    renderSparkline,
     renderCandleChart,
     renderEquityChart,
   };

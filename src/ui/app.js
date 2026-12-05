@@ -18,8 +18,6 @@
     liveRefreshTimer: null,
     auditFilter: "ALL",
     auditEntries: [],
-    chatHistory: [],
-    lastChatRunId: null,
     selectedRunId: null,
     selectedSwarmRunId: null,
     lastLiveSignal: null,
@@ -28,7 +26,6 @@
     lastNetCashImpact: 0,
     haltArmed: false,
     haltArmTimer: null,
-    dockCollapsed: false,
     currentBtDetail: null,
     btBenchmarkCache: {},
     activeView: "research",
@@ -36,15 +33,20 @@
     searchResults: [],
     searchFocusIdx: -1,
     searchTimer: null,
-    builderSessionId: "default",
-    builderDraft: null,
-    builderRunId: null,
-    builderBusy: false,
+    assistantSessionId: "",
+    assistantHasMessages: false,
+    assistantBusy: false,
+    assistantThreads: [],
+    assistantRecentOpen: false,
+    totalFeesPaid: 0,
+    customStrategySlugs: new Set(),
+    customPresetSlugs: new Set(),
+    apexCharts: {
+      income: null,
+      returns: null,
+      allocation: null,
+    },
   };
-
-  function newThreadId() {
-    return `thread_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-  }
 
   const UI_STATE_KEY = "tradeit_workstation_ui_v1";
 
@@ -58,7 +60,7 @@
           interval: state.interval,
           activeView: state.activeView,
           activeDeckTab: state.activeDeckTab,
-          builderSessionId: state.builderSessionId,
+          assistantSessionId: state.assistantSessionId,
         })
       );
       const url = new URL(window.location.href);
@@ -80,20 +82,22 @@
       if (sym) state.symbol = sym;
       if (saved.period) state.period = saved.period;
       if (saved.interval) state.interval = saved.interval;
-      if (saved.activeView === "trading" || saved.activeView === "research") {
+      const urlView = (params.get("view") || "").trim().toLowerCase();
+      const urlDeck = (params.get("deck") || "").trim().toLowerCase();
+      if (["trading", "research", "assistant"].includes(urlView)) {
+        state.activeView = urlView;
+      } else if (["trading", "research", "assistant"].includes(saved.activeView)) {
         state.activeView = saved.activeView;
       }
-      if (["live-signal", "backtest", "swarm", "builder"].includes(saved.activeDeckTab)) {
+      if (["live-signal", "backtest", "swarm"].includes(urlDeck)) {
+        state.activeDeckTab = urlDeck;
+      } else if (["live-signal", "backtest", "swarm"].includes(saved.activeDeckTab)) {
         state.activeDeckTab = saved.activeDeckTab;
       }
-      if (saved.builderSessionId && typeof saved.builderSessionId === "string" && saved.builderSessionId !== "default") {
-        state.builderSessionId = saved.builderSessionId;
-      } else {
-        state.builderSessionId = newThreadId();
+      if (saved.assistantSessionId && typeof saved.assistantSessionId === "string") {
+        state.assistantSessionId = saved.assistantSessionId;
       }
-    } catch {
-      state.builderSessionId = newThreadId();
-    }
+    } catch {}
 
     // Sync DOM inputs & labels immediately before initial fetch
     const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
@@ -102,12 +106,8 @@
     setVal("order-symbol", state.symbol);
     setVal("bt-symbol", state.symbol);
     setVal("swarm-target", state.symbol);
-    setTxt("ask-sym-label", state.symbol);
     setTxt("active-sym-code", state.symbol);
     setTxt("active-sym-exchange", inferExchangeBadge(state.symbol));
-    setTxt("research-active-sym-pill", `ACTIVE: ${state.symbol}`);
-    setTxt("deck-sync-label", `SYNCED TO ${state.symbol}`);
-    setTxt("btn-sb-test-draft", `Test on ${state.symbol}`);
 
     document.querySelectorAll("#period-tabs .period-tab").forEach((t) => {
       t.classList.toggle("active", t.dataset.period === state.period);
@@ -121,15 +121,12 @@
     const active = wrap.querySelector(activeSel);
     if (!active || active.offsetWidth <= 0) return;
     slider.style.width = `${active.offsetWidth}px`;
-    slider.style.transform = `translateX(${active.offsetLeft - padLeft}px)`;
+    slider.style.height = `${active.offsetHeight}px`;
+    slider.style.transform = `translate(${active.offsetLeft - padLeft}px, ${active.offsetTop - padLeft}px)`;
   }
 
   function positionModeSlider() {
     positionSliderInContainer("#mode-switcher", "mode-pill-slider", ".mode-btn.active", 3);
-  }
-
-  function positionDeckSlider() {
-    positionSliderInContainer("#deck-tabs", "deck-pill-slider", ".deck-tab.active", 0);
   }
 
   function positionPeriodSlider() {
@@ -141,14 +138,8 @@
   }
 
   function switchDeckTab(tabName, opts = {}) {
-    const valid = ["live-signal", "backtest", "swarm", "builder"].includes(tabName) ? tabName : "live-signal";
+    const valid = ["live-signal", "backtest", "swarm"].includes(tabName) ? tabName : "live-signal";
     state.activeDeckTab = valid;
-    document.querySelectorAll("#deck-tabs .deck-tab").forEach((b) => {
-      const on = b.dataset.deck === valid;
-      b.classList.toggle("active", on);
-      b.setAttribute("aria-selected", on ? "true" : "false");
-    });
-    positionDeckSlider();
 
     document.querySelectorAll(".deck-pane").forEach((pane) => {
       const on = pane.dataset.deckPane === valid;
@@ -167,6 +158,7 @@
     if (opts.scroll) {
       document.getElementById("analytical-deck")?.scrollIntoView({ behavior: "smooth", block: "start" });
     }
+    syncSidebarActive();
     saveUiState();
   }
 
@@ -187,57 +179,285 @@
   }
 
   function switchView(viewName, opts = {}) {
-    const target = viewName === "trading" ? "trading" : "research";
+    const target = ["research", "trading", "assistant"].includes(viewName) ? viewName : "research";
     if (state.activeView === target && !opts.force) return;
     const prev = state.activeView;
     state.activeView = target;
 
-    const resView = document.getElementById("view-research");
-    const trdView = document.getElementById("view-trading");
-    const resBtn = document.getElementById("mode-btn-research");
-    const trdBtn = document.getElementById("mode-btn-trading");
+    const views = {
+      research: document.getElementById("view-research"),
+      trading: document.getElementById("view-trading"),
+      assistant: document.getElementById("view-assistant"),
+    };
+    const modeBtns = {
+      research: document.getElementById("mode-btn-research"),
+      trading: document.getElementById("mode-btn-trading"),
+      assistant: document.getElementById("mode-btn-assistant"),
+    };
 
-    if (resBtn && trdBtn) {
-      resBtn.classList.toggle("active", target === "research");
-      resBtn.setAttribute("aria-selected", target === "research" ? "true" : "false");
-      trdBtn.classList.toggle("active", target === "trading");
-      trdBtn.setAttribute("aria-selected", target === "trading" ? "true" : "false");
-      positionModeSlider();
+    Object.entries(modeBtns).forEach(([k, btn]) => {
+      if (!btn) return;
+      const active = k === target;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    positionModeSlider();
+
+    const enterClass = target === "research" ? "enter-left" : "enter-right";
+    const mainTitle = document.getElementById("page-main-title");
+    const mainSub = document.getElementById("page-main-subtitle");
+    const watchBar = document.getElementById("research-watchlist-bar");
+
+    Object.entries(views).forEach(([k, el]) => {
+      if (!el) return;
+      el.classList.remove("enter-left", "enter-right", "active");
+      el.hidden = k !== target;
+    });
+
+    const activeEl = views[target];
+    if (activeEl) {
+      void activeEl.offsetWidth;
+      activeEl.classList.add("active", enterClass);
+      M.observeReveals(activeEl);
     }
 
-    const enterClass = target === "trading" ? "enter-right" : "enter-left";
-    if (resView && trdView) {
-      resView.classList.remove("enter-left", "enter-right", "active");
-      trdView.classList.remove("enter-left", "enter-right", "active");
-      if (target === "research") {
-        trdView.hidden = true;
-        resView.hidden = false;
-        void resView.offsetWidth;
-        resView.classList.add("active", enterClass);
-        M.observeReveals(resView);
-        requestAnimationFrame(() => {
-          positionDeckSlider();
-          positionPeriodSlider();
-          if (typeof M.updateNavActiveBar === "function") M.updateNavActiveBar();
-        });
-      } else {
-        resView.hidden = true;
-        trdView.hidden = false;
-        void trdView.offsetWidth;
-        trdView.classList.add("active", enterClass);
-        M.observeReveals(trdView);
-        requestAnimationFrame(positionAuditSlider);
-        if (prev !== "trading") {
-          loadPortfolio();
-          loadLedger();
-          refreshFeePreview();
-        }
+    if (target === "research") {
+      if (mainTitle) mainTitle.textContent = "Market Structure & Research Lab";
+      if (mainSub) mainSub.textContent = "Single-symbol NSE, BSE, Index & Global analysis, Time-Machine backtester, Swarm committee & Agentic AI Workstation.";
+      if (watchBar) watchBar.classList.remove("d-none");
+      requestAnimationFrame(() => positionPeriodSlider());
+    } else if (target === "trading") {
+      if (mainTitle) mainTitle.textContent = "Paper Portfolio & Execution Ledger";
+      if (mainSub) mainSub.textContent = "Simulated NSE/BSE paper fills, 2026 Indian statutory tax calculator, MTM holdings & SQLite audit log.";
+      if (watchBar) watchBar.classList.add("d-none");
+      requestAnimationFrame(positionAuditSlider);
+      if (prev !== "trading") {
+        loadPortfolio();
+        loadLedger();
+        refreshFeePreview();
+      }
+    } else {
+      if (mainTitle) mainTitle.textContent = "Agentic Workstation Chatbot";
+      if (mainSub) mainSub.textContent = "Global tool-calling analyst · Custom strategy drafting, Backtest registration (confirmation-gated), live market & web search.";
+      if (watchBar) watchBar.classList.add("d-none");
+      if (opts.focusInput !== false) {
+        requestAnimationFrame(() => document.getElementById("assistant-input")?.focus());
       }
     }
+
+    if (prev === "assistant" && target !== "assistant") {
+      cleanupEmptyAssistantSession();
+    }
+
     if (!opts.skipScroll) {
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
+    syncSidebarActive();
     saveUiState();
+  }
+
+  function syncSidebarActive() {
+    document.querySelectorAll("#sidebar [data-nav-view]").forEach((el) => el.classList.remove("active"));
+    if (state.activeView === "trading") {
+      document.getElementById("sidebar-link-ledger")?.classList.add("active");
+    } else if (state.activeView === "research") {
+      const deckMap = {
+        "live-signal": "sidebar-link-terminal",
+        backtest: "sidebar-link-backtest",
+        swarm: "sidebar-link-swarm",
+      };
+      const id = deckMap[state.activeDeckTab] || "sidebar-link-terminal";
+      document.getElementById(id)?.classList.add("active");
+    }
+    document.querySelectorAll("#sidebar-recent-list .sidebar-recent-item").forEach((el) => {
+      el.classList.toggle("active", el.getAttribute("data-thread-id") === state.assistantSessionId && state.activeView === "assistant");
+    });
+  }
+
+  function renderSparklineChart(slotKey, containerId, seriesData, colorHex) {
+    if (typeof ApexCharts === "undefined") return;
+    const container = document.getElementById(containerId);
+    if (!container || !Array.isArray(seriesData) || seriesData.length < 2) return;
+    const prev = state.apexCharts[slotKey];
+    if (prev && typeof prev.destroy === "function") {
+      try { prev.destroy(); } catch {}
+    }
+    container.innerHTML = "";
+    const chart = new ApexCharts(container, {
+      series: [{ data: seriesData }],
+      chart: {
+        type: "area",
+        height: 44,
+        sparkline: { enabled: true },
+        animations: { enabled: true, speed: 350 },
+      },
+      stroke: { curve: "smooth", width: 2.2 },
+      fill: {
+        type: "gradient",
+        gradient: {
+          shadeIntensity: 1,
+          opacityFrom: 0.28,
+          opacityTo: 0.02,
+          stops: [0, 95, 100],
+        },
+      },
+      colors: [colorHex],
+      tooltip: { enabled: false },
+    });
+    state.apexCharts[slotKey] = chart;
+    chart.render();
+  }
+
+  function renderAllocationDonut(portfolio) {
+    if (typeof ApexCharts === "undefined") return;
+    const container = document.getElementById("views-chart");
+    if (!container || !portfolio) return;
+    const cashVal = Math.max(0, Math.round(Number(portfolio.cash || 0)));
+    const equityVal = Math.max(0, Math.round(Number(portfolio.positions_value || 0)));
+    const totalNav = Math.max(1, Math.round(Number(portfolio.total_nav || cashVal + equityVal)));
+
+    const opts = {
+      series: equityVal > 0 ? [cashVal, equityVal] : [cashVal || 1],
+      labels: equityVal > 0 ? ["Cash Reserve", "Deployed Equity"] : ["Cash Reserve"],
+      chart: {
+        type: "donut",
+        height: 205,
+        fontFamily: "Plus Jakarta Sans, sans-serif",
+      },
+      colors: equityVal > 0 ? ["#B4F105", "#051C12"] : ["#B4F105"],
+      dataLabels: { enabled: false },
+      legend: { show: false },
+      stroke: { width: 0 },
+      states: {
+        hover: { filter: { type: "none" } },
+        active: { filter: { type: "none" } },
+      },
+      plotOptions: {
+        pie: {
+          expandOnClick: true,
+          donut: {
+            size: "68%",
+            labels: {
+              show: true,
+              name: { show: true, fontSize: "11px", color: "#6C7E75", offsetY: -4 },
+              value: {
+                show: true,
+                fontSize: "15px",
+                fontWeight: 700,
+                color: "#0B130F",
+                offsetY: 4,
+                formatter: (v) => `₹${Math.round(Number(v)).toLocaleString("en-IN")}`,
+              },
+              total: {
+                show: true,
+                label: "Total NAV",
+                fontSize: "11px",
+                color: "#6C7E75",
+                formatter: () => `₹${(totalNav / 100000).toFixed(2)}L`,
+              },
+            },
+          },
+        },
+      },
+      tooltip: {
+        enabled: false,
+      },
+    };
+
+    const existing = state.apexCharts.allocation;
+    if (existing && typeof existing.updateOptions === "function") {
+      try {
+        existing.updateOptions(opts, false, true);
+        return;
+      } catch {}
+    }
+    container.innerHTML = "";
+    const chart = new ApexCharts(container, opts);
+    state.apexCharts.allocation = chart;
+    chart.render();
+  }
+
+  function closeMobileSidebar() {
+    document.getElementById("sidebar")?.classList.remove("show");
+    document.getElementById("spark-sidebar-overlay")?.classList.remove("show");
+  }
+
+  function initSparkShell() {
+    let overlay = document.getElementById("spark-sidebar-overlay");
+    if (!overlay) {
+      overlay = document.createElement("div");
+      overlay.id = "spark-sidebar-overlay";
+      overlay.className = "sidebar-overlay";
+      document.body.appendChild(overlay);
+      overlay.addEventListener("click", closeMobileSidebar);
+    }
+
+    document.getElementById("sidebar-toggle")?.addEventListener("click", () => {
+      const sb = document.getElementById("sidebar");
+      if (!sb) return;
+      const open = sb.classList.toggle("show");
+      overlay.classList.toggle("show", open);
+    });
+
+    const deskToggle = document.getElementById("desktop-sidebar-toggle");
+    if (deskToggle) {
+      deskToggle.addEventListener("click", () => {
+        const min = document.body.classList.toggle("sidebar-minimized");
+        const icon = deskToggle.querySelector("i");
+        if (icon) {
+          icon.className = min ? "bi bi-chevron-bar-right" : "bi bi-chevron-bar-left";
+        }
+        setTimeout(() => {
+          window.dispatchEvent(new Event("resize"));
+          positionModeSlider();
+          positionPeriodSlider();
+          positionAuditSlider();
+        }, 280);
+      });
+    }
+
+    const fsBtn = document.getElementById("btn-fullscreen");
+    if (fsBtn) {
+      fsBtn.addEventListener("click", () => {
+        if (!document.fullscreenElement) {
+          document.documentElement.requestFullscreen?.().catch(() => {});
+          const ic = fsBtn.querySelector("i");
+          if (ic) ic.className = "bi bi-fullscreen-exit";
+        } else {
+          document.exitFullscreen?.().catch(() => {});
+          const ic = fsBtn.querySelector("i");
+          if (ic) ic.className = "bi bi-arrows-fullscreen";
+        }
+      });
+    }
+
+    document.querySelectorAll("#sidebar [data-nav-view]").forEach((link) => {
+      link.addEventListener("click", (e) => {
+        e.preventDefault();
+        const view = link.dataset.navView || "research";
+        const deck = link.dataset.navDeck;
+        closeMobileSidebar();
+        switchView(view);
+        if (view === "research" && deck) switchDeckTab(deck);
+      });
+    });
+
+    document.getElementById("sidebar-link-reset")?.addEventListener("click", () => {
+      closeMobileSidebar();
+      openResetConfirmPage();
+    });
+
+    document.getElementById("qa-new-order")?.addEventListener("click", (e) => { e.preventDefault(); switchView("trading"); });
+    document.getElementById("qa-new-backtest")?.addEventListener("click", (e) => { e.preventDefault(); switchView("research"); switchDeckTab("backtest", { scroll: true }); });
+    document.getElementById("qa-new-swarm")?.addEventListener("click", (e) => { e.preventDefault(); switchView("research"); switchDeckTab("swarm", { scroll: true }); });
+    document.getElementById("qa-new-chat")?.addEventListener("click", (e) => { e.preventDefault(); createNewAssistantChat({ focus: true }); });
+
+    document.getElementById("hero-goto-backtest")?.addEventListener("click", (e) => { e.preventDefault(); switchView("research"); switchDeckTab("backtest", { scroll: true }); });
+    document.getElementById("btn-res-open-ledger")?.addEventListener("click", () => switchView("trading"));
+
+    document.getElementById("foot-research")?.addEventListener("click", (e) => { e.preventDefault(); switchView("research"); switchDeckTab("live-signal"); });
+    document.getElementById("foot-backtest")?.addEventListener("click", (e) => { e.preventDefault(); switchView("research"); switchDeckTab("backtest"); });
+    document.getElementById("foot-ledger")?.addEventListener("click", (e) => { e.preventDefault(); switchView("trading"); });
   }
 
   async function api(url, opts) {
@@ -353,19 +573,44 @@
       M.animateValue(document.getElementById("tele-pnl"), p.unrealized_pnl, { format: "signed-inr" });
       M.animateValue(document.getElementById("tele-dd"), p.drawdown_pct, { format: "pct" });
 
+      const resNavEl = document.getElementById("res-tele-nav");
+      if (resNavEl) M.animateValue(resNavEl, p.total_nav, { format: "inr" });
+
+      const pnlNum = Number(p.unrealized_pnl || 0);
+      const resPnlEl = document.getElementById("res-tele-pnl");
+      const resPnlWrap = document.getElementById("res-tele-pnl-wrap");
+      if (resPnlEl) {
+        const retSign = pnlNum >= 0 ? "+" : "-";
+        resPnlEl.textContent = `${retSign}₹${Math.abs(pnlNum).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MTM`;
+      }
+      if (resPnlWrap) {
+        resPnlWrap.classList.toggle("trend-up", pnlNum >= 0);
+        resPnlWrap.classList.toggle("trend-down", pnlNum < 0);
+      }
+      const telePnlCell = document.getElementById("tele-pnl-cell");
+      if (telePnlCell) {
+        telePnlCell.classList.toggle("is-pos", pnlNum >= 0);
+        telePnlCell.classList.toggle("is-neg", pnlNum < 0);
+      }
+
       document.getElementById("tele-peak").textContent = `Peak ₹${Math.round(p.peak_nav || 0).toLocaleString("en-IN")}`;
       document.getElementById("tele-pos-val").textContent = `Pos ₹${Math.round(p.positions_value || 0).toLocaleString("en-IN")}`;
       document.getElementById("tele-pos-count").textContent = `${(p.positions || []).length} / ${p.limits?.max_total_positions || 5} pos`;
       document.getElementById("tele-kill").textContent = p.kill_switch ? "TRIPPED" : "Armed";
 
-      // Ledger gauges
+      // Ledger & Research Drawdown Gauges
       const ddPct = Number(p.drawdown_pct || 0);
       const maxDd = Number(p.limits?.max_drawdown_pct || 15);
       const ddRatio = Math.min(100, (ddPct / maxDd) * 100);
       const ddFill = document.getElementById("g-dd-fill");
       document.getElementById("g-dd-label").textContent = `${ddPct.toFixed(2)}% / ${maxDd.toFixed(1)}%`;
       ddFill.style.width = `${ddRatio.toFixed(1)}%`;
-      ddFill.className = `gauge-fill ${ddRatio > 70 ? "danger" : ddRatio > 40 ? "warn" : ""}`;
+      ddFill.className = `progress-bar ${ddRatio > 70 ? "bg-danger" : ddRatio > 40 ? "bg-brand-orange" : "bg-success"}`;
+
+      const progDdVal = document.getElementById("prog-dd-val");
+      const progDdBar = document.getElementById("prog-dd-bar");
+      if (progDdVal) progDdVal.textContent = `${ddPct.toFixed(2)}% / ${maxDd.toFixed(0)}%`;
+      if (progDdBar) progDdBar.style.width = `${Math.max(2, ddRatio).toFixed(1)}%`;
 
       const posCount = (p.positions || []).length;
       const maxPos = Number(p.limits?.max_total_positions || 5);
@@ -375,6 +620,14 @@
       const deployedPct = p.total_nav ? Math.min(100, (p.positions_value / p.total_nav) * 100) : 0;
       document.getElementById("g-dep-label").textContent = `${deployedPct.toFixed(1)}%`;
       document.getElementById("g-dep-fill").style.width = `${deployedPct.toFixed(1)}%`;
+
+      const navSeries = [
+        Number(p.initial_capital || 1000000),
+        Number(p.peak_nav || p.total_nav || 1000000),
+        Number(p.total_nav || 1000000),
+      ];
+      renderSparklineChart("returns", "return-sparkline", navSeries, pnlNum >= 0 ? "#22C55E" : "#EF4444");
+      renderAllocationDonut(p);
 
       renderPositionsTable(p.positions || []);
       updateModeTradingDot();
@@ -388,7 +641,6 @@
     const sym = (document.getElementById("order-symbol")?.value || state.symbol || "").trim().toUpperCase();
     const cashEl = document.getElementById("ticket-cash-val");
     const holdEl = document.getElementById("ticket-holding-val");
-    const pillEl = document.getElementById("ticket-pos-pill");
     const estEl = document.getElementById("ticket-est-val");
     const estLabelEl = document.getElementById("ticket-est-label");
 
@@ -406,10 +658,6 @@
       } else {
         holdEl.textContent = "0 shares (No position)";
       }
-    }
-    if (pillEl) {
-      pillEl.textContent = holdingQty > 0 ? `Holding: ${holdingQty} shares` : "Holding: 0 shares";
-      pillEl.className = holdingQty > 0 ? "tag green" : "tag";
     }
 
     const impact = Number(state.lastNetCashImpact || 0);
@@ -462,27 +710,27 @@
 
     if (submitBtn && submitLabel) {
       if (state.halted) {
-        submitBtn.className = "btn";
+        submitBtn.className = "btn-custom btn-custom-light w-100 mt-auto";
         submitLabel.textContent = "Trading Halted (Resume to Trade)";
         submitBtn.disabled = true;
       } else if (isBuy) {
-        submitBtn.className = "btn btn-primary";
+        submitBtn.className = "btn-custom btn-custom-primary w-100 mt-auto";
         submitLabel.textContent = `Buy ${orderQty} ${sym} · Net ₹${M.formatNumber(impact || 0, "plain")}`;
         submitBtn.disabled = false;
       } else {
         if (holdingQty <= 0) {
           const fbOk = document.getElementById("order-feedback")?.classList.contains("ok");
-          submitBtn.className = "btn";
+          submitBtn.className = "btn-custom btn-custom-light w-100 mt-auto";
           submitLabel.textContent = fbOk
             ? `Position Closed (0 ${sym} Held)`
             : `No ${sym} Holdings to Sell`;
           submitBtn.disabled = true;
         } else if (orderQty > holdingQty) {
-          submitBtn.className = "btn btn-clay";
+          submitBtn.className = "btn-custom btn-custom-outline-danger w-100 mt-auto";
           submitLabel.textContent = `Max Sell Allowed: ${holdingQty} ${sym} (Entered ${orderQty})`;
           submitBtn.disabled = true;
         } else {
-          submitBtn.className = "btn btn-clay";
+          submitBtn.className = "btn-custom btn-custom-danger w-100 mt-auto";
           submitLabel.textContent = `Sell ${orderQty} ${sym} · Credit +₹${M.formatNumber(impact || 0, "plain")}`;
           submitBtn.disabled = false;
         }
@@ -603,8 +851,8 @@
     const isHdfc = opts.isHdfc || /HDFC\.NS|HDFC\.BO|HDFC merger|HDFCBANK\.NS/i.test(text);
     const heading = isHdfc ? "Delisted Symbol Notice:" : "Symbol Data Notice:";
     const actionBtn = isHdfc
-      ? '<button type="button" class="btn btn-sm btn-primary" id="btn-switch-hdfcbank">Load HDFCBANK.NS</button>'
-      : '<button type="button" class="btn btn-sm" id="btn-dismiss-guidance">Dismiss</button>';
+      ? '<button type="button" class="btn-custom btn-custom-primary btn-custom-sm" id="btn-switch-hdfcbank">Load HDFCBANK.NS</button>'
+      : '<button type="button" class="btn-custom btn-custom-light btn-custom-sm" id="btn-dismiss-guidance">Dismiss</button>';
     banner.style.display = "flex";
     banner.innerHTML = `
       <span><strong>${heading}</strong> ${escapeHtml(text)}</span>
@@ -678,13 +926,10 @@
     document.getElementById("order-symbol").value = state.symbol;
     document.getElementById("bt-symbol").value = state.symbol;
     document.getElementById("swarm-target").value = state.symbol;
-    document.getElementById("ask-sym-label").textContent = state.symbol;
     const activeBadge = document.getElementById("active-sym-code");
     if (activeBadge) activeBadge.textContent = state.symbol;
     const exchBadge = document.getElementById("active-sym-exchange");
     if (exchBadge) exchBadge.textContent = inferExchangeBadge(state.symbol);
-    const pillSym = document.getElementById("research-active-sym-pill");
-    if (pillSym) pillSym.textContent = `ACTIVE: ${state.symbol}`;
 
     updateTicketHoldingContext();
     document.querySelectorAll(".watch-pill").forEach((c) => {
@@ -744,12 +989,6 @@
       if (activeBadge) activeBadge.textContent = state.symbol;
       const exchBadge = document.getElementById("active-sym-exchange");
       if (exchBadge) exchBadge.textContent = inferExchangeBadge(state.symbol);
-      const pillSym = document.getElementById("research-active-sym-pill");
-      if (pillSym) pillSym.textContent = `ACTIVE: ${state.symbol}`;
-      const deckSync = document.getElementById("deck-sync-label");
-      if (deckSync) deckSync.textContent = `SYNCED TO ${state.symbol}`;
-      const sbTestBtn = document.getElementById("btn-sb-test-draft");
-      if (sbTestBtn) sbTestBtn.textContent = `Test on ${state.symbol}`;
       const tsStr = new Date().toLocaleTimeString("en-IN", {
         timeZone: "Asia/Kolkata",
         hour12: false,
@@ -759,7 +998,6 @@
       });
       document.getElementById("market-source-tag").textContent = `source: ${data.source || "--"} · ${tsStr}`;
       document.getElementById("ro-sym").textContent = state.symbol;
-      document.getElementById("ask-sym-label").textContent = state.symbol;
 
       const s = data.summary || {};
       const cur = symbolCurrencyMeta(state.symbol);
@@ -772,7 +1010,6 @@
       }
       if (s.last_close != null) {
         state.lastClosePrice = Number(s.last_close);
-        M.animateValue(document.getElementById("stat-close"), s.last_close, { format: cur.format });
         if (heroPxEl) M.animateValue(heroPxEl, s.last_close, { format: cur.format });
         if (heroChgEl && s.day_change != null && s.day_change_pct != null) {
           const dChg = Number(s.day_change);
@@ -785,7 +1022,6 @@
         if (orderPx && document.activeElement !== orderPx) orderPx.value = Number(s.last_close).toFixed(2);
       } else {
         state.lastClosePrice = 0;
-        document.getElementById("stat-close").textContent = "--";
         if (heroPxEl) heroPxEl.textContent = "--";
         if (heroChgEl) {
           heroChgEl.className = "tag";
@@ -796,19 +1032,58 @@
       syncBacktestSizingUi();
 
       const retEl = document.getElementById("stat-ret");
+      const retWrap = document.getElementById("stat-ret-wrap");
       if (s.period_change_pct != null) {
         const up = s.period_change_pct >= 0;
         retEl.textContent = `${up ? "+" : ""}${s.period_change_pct.toFixed(2)}%`;
         retEl.style.color = up ? "var(--green-ink)" : "var(--clay-ink)";
+        if (retWrap) {
+          retWrap.classList.toggle("trend-up", up);
+          retWrap.classList.toggle("trend-down", !up);
+        }
       } else {
         retEl.textContent = "--";
       }
 
       document.getElementById("stat-range").textContent =
-        s.period_high != null ? `₹${s.period_high} / ₹${s.period_low}` : "--";
-      document.getElementById("stat-rsi").textContent = s.latest_rsi14 != null ? `${s.latest_rsi14}` : "--";
+        s.period_high != null ? `Range ${cur.prefix}${s.period_high} / ${cur.prefix}${s.period_low}` : "--";
 
-      C.renderCandleChart(document.getElementById("candle-svg"), data.bars || [], state.symbol, (bar) => {
+      const rsiVal = Number(s.latest_rsi14);
+      const progRsiVal = document.getElementById("prog-rsi-val");
+      const progRsiBar = document.getElementById("prog-rsi-bar");
+      if (progRsiVal && progRsiBar && Number.isFinite(rsiVal)) {
+        progRsiVal.textContent = `${rsiVal.toFixed(1)}`;
+        progRsiBar.style.width = `${Math.max(4, Math.min(100, rsiVal)).toFixed(1)}%`;
+      }
+
+      const fund = data.fundamentals && !data.fundamentals.error ? data.fundamentals : {};
+      const hi52 = Number(fund.fiftyTwoWeekHigh ?? s.period_high);
+      const lo52 = Number(fund.fiftyTwoWeekLow ?? s.period_low);
+      const closeVal = Number(s.last_close);
+      const prog52Val = document.getElementById("prog-52w-val");
+      const prog52Bar = document.getElementById("prog-52w-bar");
+      if (prog52Val && prog52Bar && Number.isFinite(hi52) && Number.isFinite(lo52) && Number.isFinite(closeVal) && hi52 > lo52) {
+        const posPct = Math.max(0, Math.min(100, ((closeVal - lo52) / (hi52 - lo52)) * 100));
+        prog52Val.textContent = `${posPct.toFixed(0)}% of Range`;
+        prog52Bar.style.width = `${Math.max(4, posPct).toFixed(1)}%`;
+      }
+
+      const barsArr = data.bars || [];
+      const closes = barsArr.slice(-24).map((b) => Number(b.close)).filter((n) => Number.isFinite(n));
+      renderSparklineChart("income", "income-sparkline", closes, (s.period_change_pct ?? 0) >= 0 ? "#22C55E" : "#EF4444");
+
+      const vols20 = barsArr.slice(-20).map((b) => Number(b.volume || 0)).filter((v) => v > 0);
+      const progVolVal = document.getElementById("prog-vol-val");
+      const progVolBar = document.getElementById("prog-vol-bar");
+      if (progVolVal && progVolBar && vols20.length >= 2) {
+        const latestVol = vols20[vols20.length - 1];
+        const avgVol = vols20.reduce((a, b) => a + b, 0) / vols20.length;
+        const ratio = avgVol > 0 ? latestVol / avgVol : 1;
+        progVolVal.textContent = `${ratio.toFixed(2)}x`;
+        progVolBar.style.width = `${Math.max(8, Math.min(100, ratio * 50)).toFixed(1)}%`;
+      }
+
+      C.renderCandleChart(document.getElementById("candle-svg"), barsArr, state.symbol, (bar) => {
         document.getElementById("ro-date").textContent = bar.date || "--";
         document.getElementById("ro-open").textContent = bar.open ?? "--";
         document.getElementById("ro-high").textContent = bar.high ?? "--";
@@ -845,8 +1120,6 @@
       state.lastNetCashImpact = Number(res.net_cash_impact || 0);
 
       const isBuy = state.side === "BUY";
-      const turnoverEl = document.getElementById("fee-turnover");
-      if (turnoverEl) turnoverEl.textContent = M.formatNumber(res.turnover, "inr");
       const totalPrevEl = document.getElementById("fee-total-preview");
       if (totalPrevEl) totalPrevEl.textContent = M.formatNumber(f.total || 0, "inr");
 
@@ -858,32 +1131,9 @@
       document.getElementById("f-gst").textContent = M.formatNumber(f.gst || 0, "inr");
       document.getElementById("f-slip").textContent = M.formatNumber(f.slippage || 0, "inr");
 
-      const impactLabel = document.getElementById("f-impact-label");
-      if (impactLabel) {
-        impactLabel.textContent = isBuy ? "Net Cash Impact (Debited)" : "Net Cash Added to Portfolio";
-      }
-      const impactEl = document.getElementById("f-impact");
-      if (impactEl) {
-        impactEl.textContent = `${isBuy ? "-" : "+"}₹${M.formatNumber(res.net_cash_impact || 0, "plain")}`;
-        impactEl.style.color = isBuy ? "var(--clay-ink)" : "var(--green-ink)";
-      }
-
-      // Explicit Cash Flow Calculation Box
       const calcTurnover = document.getElementById("calc-turnover");
       if (calcTurnover) {
         calcTurnover.textContent = `₹${Number(res.turnover || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`;
-      }
-      const calcSlipLabel = document.getElementById("calc-slip-label");
-      if (calcSlipLabel) {
-        calcSlipLabel.textContent = isBuy ? "+ Slippage (5 bps):" : "- Slippage (5 bps):";
-      }
-      const calcSlip = document.getElementById("calc-slip");
-      if (calcSlip) {
-        calcSlip.textContent = `${isBuy ? "+" : "-"}₹${Number(f.slippage || 0).toFixed(2)}`;
-      }
-      const calcFees = document.getElementById("calc-fees");
-      if (calcFees) {
-        calcFees.textContent = `${isBuy ? "+" : "-"}₹${Number(f.total || 0).toFixed(2)}`;
       }
       const calcResLabel = document.getElementById("calc-result-label");
       if (calcResLabel) {
@@ -984,7 +1234,6 @@
   // -----------------------------------------------------------------------
   function clearBacktestDisplay() {
     state.selectedRunId = null;
-    document.getElementById("bt-run-id-tag").textContent = "run: --";
     const fb = document.getElementById("bt-feedback");
     if (fb) fb.classList.remove("visible", "ok", "err");
     ["bt-pnl", "bt-ret", "bt-sharpe", "bt-dd", "bt-win", "bt-fees"].forEach((id) => {
@@ -1111,7 +1360,6 @@
     try {
       const detail = await api(`/api/runs/${encodeURIComponent(runId)}`);
       state.currentBtDetail = detail;
-      document.getElementById("bt-run-id-tag").textContent = `run: ${runId}`;
       const m = detail.metrics || {};
       const trades = detail.trades || [];
       const tradeCount = Number(m.total_trades ?? m.num_trades ?? trades.length ?? 0);
@@ -1246,7 +1494,7 @@
   async function executeSandboxBacktest() {
     const btn = document.getElementById("btn-run-backtest");
     const fb = document.getElementById("bt-feedback");
-    const orig = btn.textContent;
+    const origHtml = btn.innerHTML;
     btn.disabled = true;
     btn.textContent = "Replaying History...";
     if (fb) {
@@ -1296,7 +1544,7 @@
       }
     } finally {
       btn.disabled = false;
-      btn.textContent = orig;
+      btn.innerHTML = origHtml;
     }
   }
 
@@ -1323,11 +1571,6 @@
     if (badge) {
       badge.className = "tag";
       badge.textContent = "IDLE";
-    }
-    const gtag = document.getElementById("swarm-grounding-tag");
-    if (gtag) {
-      gtag.className = "tag";
-      gtag.textContent = "grounding: --";
     }
     document.getElementById("verdict-grounding-reason").textContent = "No run selected";
     document.getElementById("swarm-roles-grid").innerHTML = "";
@@ -1450,6 +1693,71 @@
     return blocks.join("");
   }
 
+  function formatEditorialReportHtml(text) {
+    const rawLines = String(text || "").split(/\r?\n/);
+    const styleInline = (rawLine) => {
+      let html = formatInlineMarkdown(rawLine);
+      html = html.replace(
+        /\b(HOLD|BUY|SELL)\b/g,
+        (match) => `<span class="verdict-inline ${match.toLowerCase()}">${match}</span>`
+      );
+      return html;
+    };
+
+    const points = [];
+    const tables = [];
+    let tableIndex = 0;
+
+    for (const raw of rawLines) {
+      const trimmed = raw.trim();
+      if (!trimmed) {
+        tableIndex = 0;
+        continue;
+      }
+      if (/^\|[\s:-]+\|$/.test(trimmed) || /^\|(?:\s*[-:]+\s*\|)+$/.test(trimmed)) continue;
+      if (trimmed.startsWith("|") && trimmed.endsWith("|")) {
+        const cells = trimmed.slice(1, -1).split("|").map((c) => styleInline(c.trim()));
+        const cls = tableIndex === 0 ? "report-table-row is-head" : "report-table-row";
+        tableIndex += 1;
+        tables.push(`<div class="${cls}">${cells.map((c) => `<span>${c}</span>`).join("")}</div>`);
+        continue;
+      }
+      tableIndex = 0;
+      if (/^#{1,4}\s+/.test(trimmed)) continue;
+      if (/^(?:[-*]|\d+\.)\s+/.test(trimmed)) {
+        points.push(trimmed.replace(/^(?:[-*]|\d+\.)\s+/, ""));
+      } else {
+        points.push(trimmed);
+      }
+    }
+
+    if (!points.length && !tables.length) {
+      return '<div class="editorial-takeaway">No output recorded.</div>';
+    }
+
+    const takeaway = points.length ? points[0] : "";
+    const bullets = points.slice(1, 7).map((item) => {
+      const m = item.match(/^(\*\*[^*]+\*\*|[^:]{2,32}):\s*(.+)$/);
+      if (m) {
+        return `<li class="editorial-bullet-item"><span class="editorial-lead">${styleInline(m[1].replace(/\*\*/g, ""))}:</span> ${styleInline(m[2])}</li>`;
+      }
+      return `<li class="editorial-bullet-item">${styleInline(item)}</li>`;
+    });
+
+    let out = "";
+    if (takeaway) out += `<div class="editorial-takeaway">${styleInline(takeaway)}</div>`;
+    if (bullets.length) out += `<ul class="editorial-bullets">${bullets.join("")}</ul>`;
+    if (tables.length) out += `<div class="mt-2">${tables.join("")}</div>`;
+    return out;
+  }
+
+  function classifySwarmRole(roleName) {
+    const lower = String(roleName || "").toLowerCase();
+    if (lower.includes("bull")) return { cls: "is-bull", label: "Bullish Case" };
+    if (lower.includes("bear")) return { cls: "is-bear", label: "Bearish Risks" };
+    return { cls: "is-pm", label: "Analyst Brief" };
+  }
+
   function renderSwarmRun(run) {
     state.selectedSwarmRunId = run.run_id;
     document.querySelectorAll("#swarm-history-strip .run-chip").forEach((b) => {
@@ -1469,10 +1777,10 @@
     }
 
     document.getElementById("verdict-meta").textContent =
-      `PM SYNTHESIS · ${m.preset || "committee"} · ${m.target || "--"} (${run.run_id})`;
+      `${m.preset || "committee"} · ${m.target || "--"} (${run.run_id})`;
     const rawReport = (run.answer_md || m.pm_report || "No PM report generated.").trim();
     const cleanedReport = rawReport.replace(/^\*{0,2}recommendation\*{0,2}\s*[:=-]\s*\*{0,2}(?:buy|sell|hold)\b[^\n]*\n*/i, "").trim();
-    document.getElementById("verdict-summary").innerHTML = formatReportHtml(cleanedReport || rawReport);
+    document.getElementById("verdict-summary").innerHTML = formatEditorialReportHtml(cleanedReport || rawReport);
 
     const metricsStrip = document.getElementById("verdict-metrics-strip");
     if (metricsStrip) {
@@ -1481,34 +1789,24 @@
       if (posMatch) pills.push(`<span class="verdict-metric-pill">Position: <strong>${escapeHtml(posMatch[1].replace(/\s+/g, ""))}</strong></span>`);
       const retMatch = rawReport.match(/expected\s*return[^%\n]*([+-]?\d+(?:\.\d+)?%)/i);
       if (retMatch) pills.push(`<span class="verdict-metric-pill">Exp Return: <strong>${escapeHtml(retMatch[1])}</strong></span>`);
-      if (gr && gr.total !== undefined) {
-        pills.push(`<span class="verdict-metric-pill">Grounding: <strong>${gr.matched ?? 0}/${gr.total ?? 0}</strong></span>`);
-      }
       metricsStrip.innerHTML = pills.join("");
     }
 
     const verified = Boolean(gr.verified);
     const noArtifacts = gr.reason === "no_artifacts" || !run.grounding_report;
     const badge = document.getElementById("verdict-grounding-badge");
-    const gtag = document.getElementById("swarm-grounding-tag");
     if (verified) {
       badge.className = "tag green";
-      badge.textContent = "GROUNDING VERIFIED";
-      gtag.className = "tag green";
-      gtag.textContent = `grounding: verified (${gr.matched ?? 0}/${gr.total ?? 0})`;
+      badge.textContent = `GROUNDING VERIFIED (${gr.matched ?? 0}/${gr.total ?? 0})`;
       document.getElementById("verdict-grounding-reason").textContent = gr.reason || "verified against artifacts";
     } else if (noArtifacts) {
       badge.className = "tag amber";
       badge.textContent = "NO TOOL ARTIFACTS";
-      gtag.className = "tag amber";
-      gtag.textContent = "grounding: no_artifacts";
       document.getElementById("verdict-grounding-reason").textContent =
         "No tool metrics recorded (mock/un-tooled run) — convene live committee with API keys to ground numbers.";
     } else {
       badge.className = "tag clay";
       badge.textContent = "FAIL-CLOSED UNVERIFIED";
-      gtag.className = "tag clay";
-      gtag.textContent = "grounding: mismatch";
       document.getElementById("verdict-grounding-reason").textContent = gr.reason || "numeric mismatch vs artifacts";
     }
 
@@ -1523,14 +1821,21 @@
         const cp = (run.checkpoints || {})[rn] || {};
         const tokens = cp.llm_usage?.total_tokens ?? 0;
         const iters = cp.iterations ?? "--";
+        const meta = classifySwarmRole(rn);
         return `
-          <article class="role-card">
-            <div style="display:flex; justify-content:space-between; align-items:center;">
-              <strong class="role-title">${escapeHtml(rn)}</strong>
-              <span class="tag">${iters} iter · ${tokens} tok</span>
+          <section class="swarm-role-block ${meta.cls}">
+            <div class="swarm-role-inner">
+              <div class="swarm-role-head">
+                <div class="d-flex align-items-center gap-2 flex-wrap">
+                  <span class="swarm-role-dot ${meta.cls}" aria-hidden="true"></span>
+                  <strong class="swarm-role-title">${escapeHtml(rn.replace(/_/g, " "))}</strong>
+                  <span class="swarm-stance-pill ${meta.cls}">${meta.label}</span>
+                </div>
+                <span class="tag">${iters} iter · ${tokens} tok</span>
+              </div>
+              ${formatEditorialReportHtml(cp.content || "No checkpoint output recorded.")}
             </div>
-            <div class="role-report">${formatReportHtml(cp.content || "No checkpoint output recorded.")}</div>
-          </article>
+          </section>
         `;
       })
       .join("");
@@ -1554,7 +1859,7 @@
     } catch (err) {
       console.error("Swarm launch error", err);
       btn.disabled = false;
-      btn.textContent = "Convene Swarm Committee";
+      btn.innerHTML = '<i class="bi bi-people-fill"></i> Convene Swarm';
     }
   }
 
@@ -1569,14 +1874,14 @@
           state.swarmPollTimer = null;
           state.swarmRunning = false;
           btn.disabled = false;
-          btn.textContent = "Convene Swarm Committee";
+          btn.innerHTML = '<i class="bi bi-people-fill"></i> Convene Swarm';
           state.selectedSwarmRunId = null;
           await loadSwarmPresetsAndHistory();
         }
       } catch {
         clearInterval(state.swarmPollTimer);
         btn.disabled = false;
-        btn.textContent = "Convene Swarm Committee";
+        btn.innerHTML = '<i class="bi bi-people-fill"></i> Convene Swarm';
       }
     }, 1000);
   }
@@ -1588,6 +1893,7 @@
     try {
       const data = await api("/api/ledger?limit=80");
       const ft = data.fee_totals || {};
+      state.totalFeesPaid = Number(ft.total || 0);
       M.animateValue(document.getElementById("tele-fees"), ft.total || 0, { format: "inr" });
       document.getElementById("tele-trades-count").textContent = `${data.trade_count || 0} fills`;
 
@@ -1697,160 +2003,13 @@
   }
 
   // -----------------------------------------------------------------------
-  // INTERACTIVE REACT COMMAND DOCK & RESEARCH SHEET
+  // SHARED INLINE MARKDOWN FORMATTER
   // -----------------------------------------------------------------------
-  function setSheetOpen(open) {
-    const sheet = document.getElementById("react-sheet");
-    if (!sheet) return;
-    sheet.classList.toggle("open", open);
-    sheet.setAttribute("aria-hidden", open ? "false" : "true");
-  }
-
   function formatInlineMarkdown(text) {
     let safe = escapeHtml(text);
-    safe = safe.replace(/`([^`]+)`/g, '<code class="mono" style="background:var(--bg-code);padding:1px 4px;border-radius:2px;">$1</code>');
+    safe = safe.replace(/`([^`]+)`/g, '<code class="mono" style="background:#f2f4f2;color:#0d2818;border:1px solid #e2e8e2;padding:1px 5px;border-radius:4px;">$1</code>');
     safe = safe.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     return safe;
-  }
-
-  function appendChatMessage(role, text, metaRight = "", isPending = false) {
-    const list = document.getElementById("react-messages");
-    if (!list) return null;
-    const div = document.createElement("div");
-    div.className = `react-msg ${role}`;
-    if (isPending) {
-      div.innerHTML = `
-        <div class="react-msg-role">
-          <span>REACT AGENTLOOP</span>
-          <span>EXECUTING</span>
-        </div>
-        <div class="react-thinking">
-          <span>Dispatching tools &amp; grounding check</span>
-          <i></i><i></i><i></i>
-        </div>
-      `;
-    } else {
-      div.innerHTML = `
-        <div class="react-msg-role">
-          <span>${role === "user" ? "QUANT ANALYST" : "REACT AGENTLOOP"}</span>
-          <span>${escapeHtml(metaRight)}</span>
-        </div>
-        <div style="white-space:pre-wrap;">${formatInlineMarkdown(text)}</div>
-      `;
-    }
-    list.appendChild(div);
-    list.scrollTop = list.scrollHeight;
-    return div;
-  }
-
-  function renderTraceSteps(trace) {
-    const col = document.getElementById("react-trace-col");
-    if (!col) return;
-    if (!trace || !trace.length) {
-      col.innerHTML = '<div class="panel-meta">EXECUTION TRACE</div><div class="trace-step"><strong>No tool calls emitted</strong><span>Direct synthesis response.</span></div>';
-      return;
-    }
-    col.innerHTML =
-      '<div class="panel-meta">EXECUTION TRACE (trace.jsonl)</div>' +
-      trace
-        .map((step) => {
-          const ev = step.event || step.msg_type || "step";
-          const detail = step.tools
-            ? `tools: ${step.tools.join(", ")}`
-            : step.tool
-            ? `blocked: ${step.tool}`
-            : step.reason
-            ? step.reason
-            : step.verified !== undefined
-            ? `verified: ${step.verified}`
-            : step.final_content_len
-            ? `chars: ${step.final_content_len}`
-            : "";
-          return `
-            <div class="trace-step">
-              <div style="display:flex; justify-content:space-between;">
-                <strong>iter ${step.iter ?? "-"} · ${escapeHtml(ev)}</strong>
-                <span style="color:var(--ink-muted);">${escapeHtml(step.model || "")}</span>
-              </div>
-              <span style="color:var(--ink-secondary);">${escapeHtml(detail)}</span>
-            </div>
-          `;
-        })
-        .join("");
-  }
-
-  async function runReactQuery(promptText) {
-    const msg = (promptText || "").trim();
-    if (!msg) return;
-    setSheetOpen(true);
-    appendChatMessage("user", msg, new Date().toLocaleTimeString("en-IN", { hour12: false }));
-    const pendingEl = appendChatMessage("assistant", "", "", true);
-
-    const input = document.getElementById("react-input");
-    const sendBtn = document.getElementById("btn-send-react");
-    const pill = document.getElementById("chat-grounding-pill");
-    input.value = "";
-    sendBtn.disabled = true;
-    sendBtn.textContent = "Running...";
-    pill.className = "tag amber";
-    pill.textContent = "loop active";
-
-    try {
-      const res = await api("/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          message: msg,
-          history: state.chatHistory.slice(-6),
-        }),
-      });
-      if (pendingEl && pendingEl.parentNode) pendingEl.parentNode.removeChild(pendingEl);
-
-      state.chatHistory.push({ role: "user", content: msg });
-      state.chatHistory.push({ role: "assistant", content: res.content || "" });
-
-      const tok = Number(res.llm_usage?.total_tokens ?? 0);
-      document.getElementById("chat-usage-meta").textContent = `${tok} / 6000 tok · ${res.iterations || 1} iter`;
-      const fill = document.getElementById("ctx-meter-fill");
-      if (fill) fill.style.width = `${Math.min(100, (tok / 6000) * 100)}%`;
-
-      const gr = res.grounding || {};
-      if (res.status === "halted") {
-        pill.className = "tag clay";
-        pill.textContent = "halted";
-      } else if (gr.reason === "no_artifacts" || gr.reason === "no_run_dir") {
-        pill.className = "tag";
-        pill.textContent = "no numeric artifacts";
-      } else if (gr.verified) {
-        pill.className = "tag green";
-        pill.textContent = "grounding verified";
-      } else {
-        pill.className = "tag clay";
-        pill.textContent = "unverified";
-      }
-
-      appendChatMessage("assistant", res.content || "(empty response)", `${res.iterations || 1} iter · ${tok} tok`);
-      renderTraceSteps(res.trace || []);
-
-      const jumpBtn = document.getElementById("btn-jump-run");
-      if (res.run_dir) {
-        const rid = String(res.run_dir).split(/[\\/]/).pop();
-        state.lastChatRunId = rid;
-        jumpBtn.style.display = "inline-flex";
-      } else {
-        jumpBtn.style.display = "none";
-      }
-
-      await Promise.all([loadPortfolio(), loadLedger()]);
-    } catch (err) {
-      if (pendingEl && pendingEl.parentNode) pendingEl.parentNode.removeChild(pendingEl);
-      pill.className = "tag clay";
-      pill.textContent = "error";
-      appendChatMessage("assistant", `Execution failed: ${err.message}`, "error");
-    } finally {
-      sendBtn.disabled = false;
-      sendBtn.textContent = "Run Loop";
-    }
   }
 
   function escapeHtml(str) {
@@ -1910,21 +2069,6 @@
     setResetModalOpen(false);
   }
 
-  function resetReactSheet(notice = "Thread cleared. Ready for next ReAct query.") {
-    state.chatHistory = [];
-    state.lastChatRunId = null;
-    document.getElementById("btn-jump-run").style.display = "none";
-    document.getElementById("chat-usage-meta").textContent = "0 / 6000 tok";
-    const fill = document.getElementById("ctx-meter-fill");
-    if (fill) fill.style.width = "0%";
-    document.getElementById("chat-grounding-pill").className = "tag";
-    document.getElementById("chat-grounding-pill").textContent = "idle";
-    document.getElementById("react-messages").innerHTML = "";
-    appendChatMessage("assistant", notice, "READY");
-    document.getElementById("react-trace-col").innerHTML =
-      '<div class="panel-meta">EXECUTION TRACE (trace.jsonl)</div><div class="trace-step"><strong>Waiting for command</strong><span style="color:var(--ink-muted);">Pre-loaded: market_data, backtest, paper_trade, paper_audit_log, stock_fundamentals</span></div>';
-  }
-
   async function executeFullReset() {
     const ack = document.getElementById("reset-ack-checkbox");
     const confirmBtn = document.getElementById("btn-reset-confirm");
@@ -1944,11 +2088,10 @@
       });
 
       state.auditFilter = "ALL";
-      document.querySelectorAll("#audit-filter-tabs button").forEach((x) => {
-        x.classList.toggle("btn-ink", x.dataset.auditFilter === "ALL");
+      document.querySelectorAll("#audit-filter-tabs .audit-tab").forEach((x) => {
+        x.classList.toggle("active", x.dataset.auditFilter === "ALL");
       });
-      resetReactSheet("Workstation data was reset. Ready for fresh research & paper trades.");
-      setSheetOpen(false);
+      positionAuditSlider();
       closeResetConfirmPage();
 
       await Promise.all([
@@ -1980,6 +2123,7 @@
   function bindEvents() {
     document.getElementById("mode-btn-research")?.addEventListener("click", () => switchView("research"));
     document.getElementById("mode-btn-trading")?.addEventListener("click", () => switchView("trading"));
+    document.getElementById("mode-btn-assistant")?.addEventListener("click", () => switchView("assistant"));
     document.getElementById("btn-back-to-research")?.addEventListener("click", () => switchView("research"));
     document.getElementById("brand-home-link")?.addEventListener("click", (e) => {
       e.preventDefault();
@@ -1987,30 +2131,9 @@
     });
     window.addEventListener("resize", () => requestAnimationFrame(() => {
       positionModeSlider();
-      positionDeckSlider();
       positionPeriodSlider();
       positionAuditSlider();
     }));
-
-    document.querySelectorAll("#deck-tabs .deck-tab").forEach((btn) => {
-      btn.addEventListener("click", () => switchDeckTab(btn.dataset.deck));
-    });
-
-    document.querySelectorAll("#top-nav .nav-link").forEach((link) => {
-      link.addEventListener("click", (e) => {
-        e.preventDefault();
-        const sec = link.dataset.section;
-        if (sec === "backtest") {
-          switchDeckTab("backtest", { scroll: true });
-        } else if (sec === "swarm") {
-          switchDeckTab("swarm", { scroll: true });
-        } else if (sec === "builder") {
-          switchDeckTab("builder", { scroll: true });
-        } else {
-          document.getElementById("terminal")?.scrollIntoView({ behavior: "smooth", block: "start" });
-        }
-      });
-    });
 
     document.getElementById("btn-halt-toggle").addEventListener("click", () => toggleHalt(false));
     document.getElementById("btn-banner-resume").addEventListener("click", () => toggleHalt(true));
@@ -2088,12 +2211,12 @@
     if (refreshMktBtn) {
       refreshMktBtn.addEventListener("click", async () => {
         refreshMktBtn.disabled = true;
-        refreshMktBtn.textContent = "Syncing...";
+        refreshMktBtn.style.opacity = "0.5";
         try {
           await refreshLiveTerminal(true);
         } finally {
           refreshMktBtn.disabled = false;
-          refreshMktBtn.textContent = "Refresh";
+          refreshMktBtn.style.opacity = "";
         }
       });
     }
@@ -2167,29 +2290,32 @@
     }
     const btSymEl = document.getElementById("bt-symbol");
     if (btSymEl) btSymEl.addEventListener("change", refreshBacktestSymbolEstimate);
-
-    document.querySelectorAll("#bt-quick-presets [data-bt-strategy]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        document.getElementById("bt-strategy").value = btn.dataset.btStrategy;
-        document.getElementById("bt-symbol").value = btn.dataset.btSymbol;
-        document.getElementById("bt-period").value = btn.dataset.btPeriod || "1y";
-        const sEl = document.getElementById("bt-sizing");
-        if (sEl) sEl.value = "auto";
-        await refreshBacktestSymbolEstimate();
-        executeSandboxBacktest();
-      });
+    const btStratEl = document.getElementById("bt-strategy");
+    if (btStratEl) btStratEl.addEventListener("change", updateCustomCatalogDeleteButtons);
+    document.getElementById("btn-bt-delete-custom")?.addEventListener("click", () => {
+      const slug = document.getElementById("bt-strategy")?.value;
+      if (slug) deleteCustomCatalogItem("backtest_strategy", slug);
+    });
+    document.getElementById("btn-swarm-delete-custom")?.addEventListener("click", () => {
+      const slug = document.getElementById("swarm-preset")?.value;
+      if (slug) deleteCustomCatalogItem("swarm_preset", slug);
     });
     document.getElementById("btn-tab-trades").addEventListener("click", () => {
       document.getElementById("bt-trades-pane").style.display = "block";
       document.getElementById("bt-code-pane").style.display = "none";
+      document.getElementById("btn-tab-trades").className = "btn-custom btn-custom-primary btn-custom-sm";
+      document.getElementById("btn-tab-code").className = "btn-custom btn-custom-light btn-custom-sm";
     });
     document.getElementById("btn-tab-code").addEventListener("click", () => {
       document.getElementById("bt-trades-pane").style.display = "none";
       document.getElementById("bt-code-pane").style.display = "block";
+      document.getElementById("btn-tab-code").className = "btn-custom btn-custom-primary btn-custom-sm";
+      document.getElementById("btn-tab-trades").className = "btn-custom btn-custom-light btn-custom-sm";
     });
 
     document.getElementById("swarm-preset").addEventListener("change", (e) => {
       renderPipelineForPreset(e.target.value);
+      updateCustomCatalogDeleteButtons();
     });
     document.getElementById("btn-run-swarm").addEventListener("click", launchSwarm);
 
@@ -2207,39 +2333,53 @@
       });
     });
 
-    document.getElementById("sb-chat-form")?.addEventListener("submit", (e) => {
+    document.getElementById("sidebar-chat-new")?.addEventListener("click", () => {
+      closeMobileSidebar();
+      createNewAssistantChat({ focus: true });
+    });
+    window.addEventListener("pagehide", () => {
+      if (state.assistantSessionId && !state.assistantHasMessages) {
+        fetch(`/api/chat/threads/${encodeURIComponent(state.assistantSessionId)}`, {
+          method: "DELETE",
+          keepalive: true,
+        }).catch(() => {});
+      }
+    });
+    document.getElementById("sidebar-recent-chats")?.addEventListener("click", () => {
+      const btn = document.getElementById("sidebar-recent-chats");
+      const drawer = document.getElementById("sidebar-recent-drawer");
+      if (!btn || !drawer) return;
+      state.assistantRecentOpen = !state.assistantRecentOpen;
+      drawer.hidden = !state.assistantRecentOpen;
+      btn.setAttribute("aria-expanded", state.assistantRecentOpen ? "true" : "false");
+    });
+    document.getElementById("btn-assistant-rename")?.addEventListener("click", () => {
+      if (!state.assistantSessionId) return;
+      const cur = document.getElementById("assistant-thread-title")?.textContent || "";
+      renameAssistantThread(state.assistantSessionId, cur);
+    });
+    document.getElementById("btn-assistant-delete")?.addEventListener("click", () => {
+      if (state.assistantSessionId) deleteAssistantThread(state.assistantSessionId);
+    });
+    document.getElementById("assistant-chat-form")?.addEventListener("submit", (e) => {
       e.preventDefault();
-      const inp = document.getElementById("sb-input");
+      const inp = document.getElementById("assistant-input");
       const val = inp?.value || "";
       if (val.trim()) {
         inp.value = "";
-        sendBuilderMessage(val);
+        sendAssistantMessage(val);
       }
     });
-    document.querySelectorAll("#sb-quick-chips [data-sb-prompt]").forEach((btn) => {
+    document.querySelectorAll("#assistant-quick-chips [data-assistant-prompt]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        sendBuilderMessage(btn.getAttribute("data-sb-prompt") || "");
+        const p = btn.getAttribute("data-assistant-prompt") || "";
+        if (p) sendAssistantMessage(p);
       });
     });
-    document.getElementById("btn-sb-reset")?.addEventListener("click", resetBuilderThread);
-    document.getElementById("btn-sb-test-draft")?.addEventListener("click", testBuilderDraft);
-    document.getElementById("btn-sb-save-draft")?.addEventListener("click", saveBuilderDraft);
-    document.getElementById("btn-sb-tab-rules")?.addEventListener("click", () => {
-      document.getElementById("btn-sb-tab-rules")?.classList.add("btn-ink");
-      document.getElementById("btn-sb-tab-code")?.classList.remove("btn-ink");
-      document.getElementById("sb-rules-view").style.display = "flex";
-      document.getElementById("sb-code-view").style.display = "none";
-    });
-    document.getElementById("btn-sb-tab-code")?.addEventListener("click", () => {
-      document.getElementById("btn-sb-tab-code")?.classList.add("btn-ink");
-      document.getElementById("btn-sb-tab-rules")?.classList.remove("btn-ink");
-      document.getElementById("sb-rules-view").style.display = "none";
-      document.getElementById("sb-code-view").style.display = "block";
-    });
 
-    document.getElementById("btn-ask-symbol").addEventListener("click", () => {
-      setDockCollapsed(false);
-      runReactQuery(`Analyze ${state.symbol} technicals, fundamentals, and key risks.`);
+    document.getElementById("btn-ask-symbol")?.addEventListener("click", () => {
+      switchView("assistant", { skipScroll: true });
+      sendAssistantMessage(`Analyze ${state.symbol} technicals, fundamentals, key levels, and risks.`);
     });
     const btnLiveSig = document.getElementById("btn-live-signal");
     if (btnLiveSig) btnLiveSig.addEventListener("click", () => loadLiveSignal(true));
@@ -2251,69 +2391,30 @@
         if (state.currentBtDetail) renderBacktestEquityWithBenchmark(state.currentBtDetail);
       });
     }
-    const collapseDockBtn = document.getElementById("btn-collapse-dock");
-    if (collapseDockBtn) collapseDockBtn.addEventListener("click", () => setDockCollapsed(true));
-    const expandDockBtn = document.getElementById("btn-expand-dock");
-    if (expandDockBtn) {
-      expandDockBtn.addEventListener("click", () => {
-        setDockCollapsed(false);
-        document.getElementById("react-input")?.focus();
-      });
-    }
-    document.getElementById("react-command-form").addEventListener("submit", (e) => {
-      e.preventDefault();
-      runReactQuery(document.getElementById("react-input").value);
-    });
-    document.querySelectorAll(".prompt-chip").forEach((chip) => {
-      chip.addEventListener("click", () => runReactQuery(chip.dataset.prompt));
-    });
-    document.getElementById("btn-toggle-sheet").addEventListener("click", () => {
-      const sheet = document.getElementById("react-sheet");
-      setSheetOpen(!sheet.classList.contains("open"));
-    });
-    document.getElementById("btn-close-sheet").addEventListener("click", () => setSheetOpen(false));
-    document.getElementById("btn-clear-sheet").addEventListener("click", () => {
-      resetReactSheet("Thread cleared. Ready for next ReAct query.");
-    });
 
-    document.getElementById("btn-open-reset-page").addEventListener("click", openResetConfirmPage);
-    document.getElementById("btn-reset-cancel").addEventListener("click", closeResetConfirmPage);
-    document.getElementById("btn-reset-close-x").addEventListener("click", closeResetConfirmPage);
-    document.getElementById("reset-confirm-page").addEventListener("click", (e) => {
+    document.getElementById("btn-open-reset-page")?.addEventListener("click", openResetConfirmPage);
+    document.getElementById("btn-reset-cancel")?.addEventListener("click", closeResetConfirmPage);
+    document.getElementById("btn-reset-close-x")?.addEventListener("click", closeResetConfirmPage);
+    document.getElementById("reset-confirm-page")?.addEventListener("click", (e) => {
       if (e.target.id === "reset-confirm-page") closeResetConfirmPage();
     });
-    document.getElementById("reset-ack-checkbox").addEventListener("change", (e) => {
+    document.getElementById("reset-ack-checkbox")?.addEventListener("change", (e) => {
       document.getElementById("btn-reset-confirm").disabled = !e.target.checked;
     });
-    document.getElementById("btn-reset-confirm").addEventListener("click", executeFullReset);
-    document.getElementById("btn-jump-run").addEventListener("click", async () => {
-      if (!state.lastChatRunId) return;
-      setSheetOpen(false);
-      await loadBacktestRuns(state.lastChatRunId);
-      document.getElementById("backtest").scrollIntoView({ behavior: "smooth" });
-    });
+    document.getElementById("btn-reset-confirm")?.addEventListener("click", executeFullReset);
 
     window.addEventListener("keydown", (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setDockCollapsed(false);
-        document.getElementById("react-input").focus();
+        switchView("assistant");
       }
       if (e.key === "Escape") {
         const resetOverlay = document.getElementById("reset-confirm-page");
         if (resetOverlay && resetOverlay.classList.contains("open")) {
           closeResetConfirmPage();
-        } else {
-          setSheetOpen(false);
         }
       }
     });
-  }
-
-  function setDockCollapsed(collapsed) {
-    state.dockCollapsed = Boolean(collapsed);
-    const wrap = document.querySelector(".react-dock-wrap");
-    if (wrap) wrap.classList.toggle("collapsed", state.dockCollapsed);
   }
 
   function renderLiveSignal(sig) {
@@ -2426,7 +2527,7 @@
                 <span class="tag ${cls}">${escapeHtml(st.toUpperCase())} (${a.score ?? 0})</span>
               </div>
               <div class="ls-kv-grid">${kvs}</div>
-              <div class="role-report" style="max-height:110px;">${escapeHtml(a.summary || "")}</div>
+              <div class="role-report">${escapeHtml(a.summary || "")}</div>
               <div class="panel-meta">model: ${escapeHtml(a.model || "quantitative")}</div>
             </article>
           `;
@@ -2463,7 +2564,7 @@
       state.liveSignalPending = false;
       if (btn) {
         btn.disabled = false;
-        btn.textContent = "Analyze Live Signal";
+        btn.textContent = "Analyze";
       }
     }
   }
@@ -2505,7 +2606,14 @@
   // -----------------------------------------------------------------------
   // CONVERSATIONAL STRATEGY BUILDER & ANALYST
   // -----------------------------------------------------------------------
-  function syncStrategyAndPresetDropdowns(strategiesMap, presetsMap) {
+  function syncStrategyAndPresetDropdowns(strategiesMap, presetsMap, customStrats = null, customPresets = null) {
+    if (customStrats && typeof customStrats === "object") {
+      state.customStrategySlugs = new Set(Object.keys(customStrats));
+    }
+    if (Array.isArray(customPresets)) {
+      state.customPresetSlugs = new Set(customPresets);
+    }
+
     const btSel = document.getElementById("bt-strategy");
     if (btSel && strategiesMap && typeof strategiesMap === "object") {
       const prevVal = btSel.value;
@@ -2526,408 +2634,469 @@
         .join("");
       if (prevSw && presetsMap[prevSw]) swSel.value = prevSw;
     }
+    updateCustomCatalogDeleteButtons();
   }
 
-  function renderBuilderThreads(threads) {
-    const strip = document.getElementById("sb-threads-strip");
-    if (!strip) return;
+  function updateCustomCatalogDeleteButtons() {
+    const btSel = document.getElementById("bt-strategy");
+    const btDelBtn = document.getElementById("btn-bt-delete-custom");
+    if (btDelBtn && btSel) {
+      btDelBtn.classList.toggle("d-none", !state.customStrategySlugs.has(btSel.value));
+    }
+    const swSel = document.getElementById("swarm-preset");
+    const swDelBtn = document.getElementById("btn-swarm-delete-custom");
+    if (swDelBtn && swSel) {
+      swDelBtn.classList.toggle("d-none", !state.customPresetSlugs.has(swSel.value));
+    }
+  }
+
+  async function deleteCustomCatalogItem(kind, slug) {
+    if (!slug) return;
+    try {
+      await api(`/api/strategy-builder/catalog/${encodeURIComponent(kind)}/${encodeURIComponent(slug)}`, { method: "DELETE" });
+      await loadAssistantCatalog();
+    } catch (err) {
+      console.error("Failed deleting custom item", err);
+    }
+  }
+
+  function formatRelativeTime(ts) {
+    const sec = Math.max(0, Math.floor(Date.now() / 1000 - Number(ts || 0)));
+    if (sec < 60) return "just now";
+    if (sec < 3600) return `${Math.floor(sec / 60)}m ago`;
+    if (sec < 86400) return `${Math.floor(sec / 3600)}h ago`;
+    return `${Math.floor(sec / 86400)}d ago`;
+  }
+
+  function renderSidebarRecentThreads(threads) {
+    const list = document.getElementById("sidebar-recent-list");
+    if (!list) return;
     const arr = Array.isArray(threads) ? threads : [];
+    state.assistantThreads = arr;
     if (!arr.length) {
-      strip.innerHTML = '<span class="panel-meta" style="color:var(--ink-muted);">Current thread auto-saves on first message.</span>';
+      list.innerHTML = '<div class="sidebar-recent-empty">No saved chats yet</div>';
       return;
     }
-    strip.innerHTML = arr
+    list.innerHTML = arr
       .map((t) => {
-        const active = t.session_id === state.builderSessionId;
-        const cnt = Number(t.message_count || 0);
+        const active = t.session_id === state.assistantSessionId && state.activeView === "assistant";
         return `
-          <div class="sb-thread-pill ${active ? "active" : ""}" data-sb-thread="${escapeHtml(t.session_id)}" title="${escapeHtml(t.title || t.session_id)} (${cnt} msgs)">
-            <span>${escapeHtml(t.title || t.session_id)}</span>
-            <span style="color:var(--ink-muted); font-size:0.65rem;">(${cnt})</span>
-            <button type="button" class="sb-thread-del" data-sb-del-thread="${escapeHtml(t.session_id)}" title="Delete thread">×</button>
+          <div class="sidebar-recent-item ${active ? "active" : ""}" data-thread-id="${escapeHtml(t.session_id)}" title="${escapeHtml(t.title || "New Chat")}">
+            <div class="sidebar-recent-main">
+              <div class="sidebar-recent-title">${escapeHtml(t.title || "New Chat")}</div>
+              <div class="sidebar-recent-time">${formatRelativeTime(t.updated_at)} · ${Number(t.message_count || 0)} msgs</div>
+            </div>
+            <div class="sidebar-recent-ops">
+              <button type="button" class="sidebar-recent-op" data-thread-rename="${escapeHtml(t.session_id)}" data-thread-title="${escapeHtml(t.title || "")}" title="Rename chat">
+                <i class="bi bi-pencil"></i>
+              </button>
+              <button type="button" class="sidebar-recent-op" data-thread-delete="${escapeHtml(t.session_id)}" title="Delete chat">
+                <i class="bi bi-trash"></i>
+              </button>
+            </div>
           </div>
         `;
       })
       .join("");
 
-    strip.querySelectorAll("[data-sb-thread]").forEach((el) => {
-      el.addEventListener("click", (e) => {
-        if (e.target.closest("[data-sb-del-thread]")) return;
-        const sid = el.getAttribute("data-sb-thread");
-        if (sid) switchBuilderThread(sid);
+    list.querySelectorAll(".sidebar-recent-item").forEach((item) => {
+      item.addEventListener("click", (e) => {
+        if (e.target.closest("[data-thread-rename], [data-thread-delete]")) return;
+        const sid = item.getAttribute("data-thread-id");
+        if (sid) {
+          closeMobileSidebar();
+          loadAssistantThread(sid, true);
+        }
       });
     });
 
-    strip.querySelectorAll("[data-sb-del-thread]").forEach((btn) => {
-      btn.addEventListener("click", async (e) => {
+    list.querySelectorAll("[data-thread-rename]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
         e.stopPropagation();
-        const sid = btn.getAttribute("data-sb-del-thread");
-        if (!sid) return;
-        try {
-          const res = await api(`/api/strategy-builder/threads/${encodeURIComponent(sid)}`, { method: "DELETE" });
-          const remaining = res.threads || [];
-          renderBuilderThreads(remaining);
-          if (sid === state.builderSessionId) {
-            if (remaining.length) await switchBuilderThread(remaining[0].session_id);
-            else startNewBuilderThread();
-          }
-        } catch (err) {
-          console.error("Failed deleting thread", err);
-        }
+        renameAssistantThread(btn.getAttribute("data-thread-rename"), btn.getAttribute("data-thread-title") || "");
+      });
+    });
+
+    list.querySelectorAll("[data-thread-delete]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        deleteAssistantThread(btn.getAttribute("data-thread-delete"));
       });
     });
   }
 
-  async function switchBuilderThread(sessionId) {
-    if (!sessionId) return;
-    try {
-      const data = await api(`/api/strategy-builder/threads/${encodeURIComponent(sessionId)}`);
-      state.builderSessionId = data.session_id;
-      state.builderDraft = data.draft || null;
-      state.builderRunId = data.last_run_id || null;
-      saveUiState();
-
-      const list = document.getElementById("sb-messages");
-      if (list) {
-        list.innerHTML = "";
-        const msgs = data.messages || [];
-        if (!msgs.length) {
-          list.innerHTML = `
-            <div class="sb-msg assistant">
-              <div class="sb-msg-head"><span class="tag green">AI ARCHITECT</span><span class="panel-meta">READY</span></div>
-              <div class="sb-msg-body">Restored empty thread. Send a message to start designing rules or committees.</div>
-            </div>
-          `;
-        } else {
-          msgs.forEach((m) => {
-            if (m.role === "user") {
-              appendBuilderMessage("user", m.content || "");
-            } else {
-              appendBuilderMessage("assistant", m.content || "", {
-                isDeterministic: m.intent === "run_test" || m.intent === "analyze",
-                grounding: m.grounding,
-                runId: m.run_id,
-              });
-            }
-          });
-        }
-      }
-      renderBuilderDraft(data.draft || null);
-      renderBuilderSteps(data.steps || []);
-      document.getElementById("sb-save-feedback")?.classList.remove("visible");
-
-      const listRes = await api("/api/strategy-builder/threads");
-      renderBuilderThreads(listRes.threads || []);
-    } catch (err) {
-      console.error("Failed switching thread", err);
-    }
-  }
-
-  function startNewBuilderThread() {
-    state.builderSessionId = newThreadId();
-    state.builderDraft = null;
-    state.builderRunId = null;
-    saveUiState();
-    renderBuilderDraft(null);
-    renderBuilderSteps([]);
-    const list = document.getElementById("sb-messages");
-    if (list) {
-      list.innerHTML = `
-        <div class="sb-msg assistant">
-          <div class="sb-msg-head"><span class="tag green">AI ARCHITECT</span><span class="panel-meta">NEW THREAD</span></div>
-          <div class="sb-msg-body">Started a fresh Strategy Builder thread (previous threads remain saved above). Describe a rule-based strategy or Bull/Bear committee to begin.</div>
+  function renderProposalHtml(msg) {
+    let html = "";
+    const ps = msg.pending_strategy;
+    if (ps && ps.status === "awaiting_confirmation") {
+      const rules = ps.rules || {};
+      html += `
+        <div class="assistant-proposal-block">
+          <div class="assistant-proposal-head">
+            <strong>Custom Strategy Proposal: ${escapeHtml(ps.name || ps.slug)}</strong>
+            <span class="tag green">${escapeHtml(ps.ast_safe ? "AST CLEAN" : "BLOCKED")} · slug: ${escapeHtml(ps.slug)}</span>
+          </div>
+          <div class="assistant-proposal-meta">
+            Entry: <code>${escapeHtml(rules.entry_mode || "custom")}</code> · Trend: <strong>${escapeHtml(String(rules.sma_trend || 50))}-DMA</strong> · RSI ≤ <strong>${escapeHtml(String(rules.rsi_buy_below || 35))}</strong> · Vol ≥ <strong>${escapeHtml(String(rules.vol_spike_mult || 1.5))}x</strong> · Stop-Loss: <strong>${escapeHtml(String(rules.stop_loss_pct || 2.0))}%</strong>
+          </div>
+          <div class="assistant-proposal-actions">
+            <button type="button" class="btn-custom btn-custom-primary btn-custom-sm" data-confirm-action="register_strategy" data-proposal-id="${escapeHtml(ps.proposal_id || "")}">
+              <i class="bi bi-plus-circle me-1"></i>Add to Backtest
+            </button>
+            <button type="button" class="btn-custom btn-custom-light btn-custom-sm" data-confirm-action="dismiss_proposal" data-proposal-id="${escapeHtml(ps.proposal_id || "")}">
+              Dismiss
+            </button>
+          </div>
         </div>
       `;
     }
-    document.getElementById("sb-save-feedback")?.classList.remove("visible");
-    api("/api/strategy-builder/threads")
-      .then((res) => renderBuilderThreads(res.threads || []))
-      .catch(() => {});
+    const po = msg.pending_order;
+    if (po && po.status === "awaiting_confirmation") {
+      const feesVal = Number(po.total_fees ?? po.est_fees ?? 0);
+      const netVal = Number(po.net_cash_impact ?? po.est_total ?? po.turnover ?? 0);
+      html += `
+        <div class="assistant-proposal-block">
+          <div class="assistant-proposal-head">
+            <strong>Paper Order Draft: ${escapeHtml(po.side)} ${escapeHtml(String(po.qty))} × ${escapeHtml(po.symbol)}</strong>
+            <span class="tag amber">AWAITING CONFIRMATION</span>
+          </div>
+          <div class="assistant-proposal-meta">
+            Price: ₹${Number(po.price || 0).toFixed(2)} · Product: <strong>${escapeHtml(po.product || "DELIVERY")}</strong> · Est. Fees: ₹${feesVal.toFixed(2)} · Net Cash Impact: ₹${netVal.toLocaleString("en-IN", { maximumFractionDigits: 2 })}
+          </div>
+          <div class="assistant-proposal-actions">
+            <button type="button" class="btn-custom btn-custom-primary btn-custom-sm" data-confirm-action="execute_order" data-proposal-id="${escapeHtml(po.proposal_id || "")}">
+              <i class="bi bi-check2-circle me-1"></i>Confirm Paper Order
+            </button>
+            <button type="button" class="btn-custom btn-custom-light btn-custom-sm" data-confirm-action="dismiss_proposal" data-proposal-id="${escapeHtml(po.proposal_id || "")}">
+              Dismiss
+            </button>
+          </div>
+        </div>
+      `;
+    }
+    return html;
   }
 
-  async function loadBuilderCatalog() {
+  function renderAssistantMessages(messages, threadTitle = "New Chat") {
+    const titleEl = document.getElementById("assistant-thread-title");
+    if (titleEl) titleEl.textContent = threadTitle || "New Chat";
+    const list = document.getElementById("assistant-messages");
+    if (!list) return;
+
+    const arr = Array.isArray(messages) ? messages : [];
+    state.assistantHasMessages = arr.length > 0;
+    if (!arr.length) {
+      list.innerHTML = `
+        <div class="assistant-msg assistant">
+          <div class="assistant-tools-row">
+            <span class="assistant-tool-pill"><i class="bi bi-stars"></i> Global Workstation Agent</span>
+          </div>
+          <div class="assistant-msg-body">
+            Ask me anything — general finance &amp; trading questions, any NSE/BSE/global ticker(s), paper portfolio &amp; statutory fee checks, live web news, sandboxed backtests, or custom strategies for <strong>Backtest</strong> (added only when you confirm).
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    list.innerHTML = arr
+      .map((m) => {
+        if (m.role === "user") {
+          return `<div class="assistant-msg user">${escapeHtml(m.content || "")}</div>`;
+        }
+        const pills = Array.isArray(m.tool_pills) ? m.tool_pills : [];
+        const pillsHtml = pills.length
+          ? `<div class="assistant-tools-row">${pills.map((p) => `<span class="assistant-tool-pill"><i class="bi bi-check2-circle"></i> ${escapeHtml(p)}</span>`).join("")}</div>`
+          : "";
+        return `
+          <div class="assistant-msg assistant">
+            ${pillsHtml}
+            <div class="assistant-msg-body">${formatReportHtml(m.content || "")}</div>
+            ${renderProposalHtml(m)}
+          </div>
+        `;
+      })
+      .join("");
+
+    list.querySelectorAll("[data-confirm-action]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        handleAssistantConfirm(btn.getAttribute("data-confirm-action"), btn.getAttribute("data-proposal-id") || "");
+      });
+    });
+    list.scrollTop = list.scrollHeight;
+  }
+
+  async function loadAssistantCatalog() {
     try {
-      const [cat, thRes] = await Promise.all([
-        api("/api/strategy-builder/catalog"),
-        api("/api/strategy-builder/threads"),
-      ]);
+      const cat = await api("/api/strategy-builder/catalog");
       const fullPresets = {};
       Object.entries(cat.presets || {}).forEach(([k, v]) => {
         fullPresets[k] = {
           description: v.description || "",
-          roles: (v.roles || []).map((rn) =>
-            typeof rn === "string" ? { name: rn, tools: [] } : rn
-          ),
+          roles: (v.roles || []).map((rn) => (typeof rn === "string" ? { name: rn, tools: [] } : rn)),
         };
       });
-      syncStrategyAndPresetDropdowns(cat.strategies, fullPresets);
-      const threads = thRes.threads || [];
-      renderBuilderThreads(threads);
-      // Automatically revisit saved thread context if active sessionId is stored in SQLite
-      const match = threads.find((t) => t.session_id === state.builderSessionId);
-      if (match) {
-        await switchBuilderThread(match.session_id);
-      } else if (!threads.some((t) => t.session_id === state.builderSessionId) && threads.length && !state.builderDraft) {
-        // Keep fresh thread if user didn't pick one, or let pills sit ready above
+      syncStrategyAndPresetDropdowns(cat.strategies, fullPresets, cat.custom_strategies, cat.custom_presets);
+    } catch (err) {
+      console.error("Failed loading strategy catalog", err);
+    }
+  }
+
+  async function cleanupEmptyAssistantSession(excludeSid = "") {
+    const sid = state.assistantSessionId;
+    if (!sid || sid === excludeSid || state.assistantHasMessages) return;
+    state.assistantSessionId = "";
+    saveUiState();
+    try {
+      const res = await api(`/api/chat/threads/${encodeURIComponent(sid)}`, { method: "DELETE" });
+      if (res.threads) renderSidebarRecentThreads(res.threads);
+    } catch {}
+  }
+
+  async function loadAssistantThreads() {
+    try {
+      const res = await api("/api/chat/threads");
+      const threads = res.threads || [];
+      renderSidebarRecentThreads(threads);
+      if (state.assistantSessionId && threads.some((t) => t.session_id === state.assistantSessionId)) {
+        await loadAssistantThread(state.assistantSessionId, false);
+      } else {
+        state.assistantSessionId = "";
+        saveUiState();
+        renderAssistantMessages([], "New Chat");
       }
     } catch (err) {
-      console.error("Failed loading builder catalog", err);
+      console.error("Failed loading assistant threads", err);
     }
   }
 
-  function renderBuilderSteps(steps) {
-    const list = document.getElementById("sb-steps-list");
-    const cnt = document.getElementById("sb-steps-count");
-    if (!list) return;
-    const arr = Array.isArray(steps) ? steps : [];
-    if (cnt) cnt.textContent = `${arr.length} step${arr.length === 1 ? "" : "s"}`;
-    if (!arr.length) {
-      list.innerHTML = '<span class="panel-meta" style="color:var(--ink-muted);">Waiting for prompt...</span>';
-      return;
-    }
-    list.innerHTML = arr
-      .map((s) => `<span class="sb-step-pill ${s.status === "done" ? "done" : ""}"><strong>${escapeHtml(s.step)}</strong> · ${escapeHtml(s.detail || "")}</span>`)
-      .join("");
-  }
-
-  function renderBuilderDraft(draft) {
-    state.builderDraft = draft || null;
-    const slugEl = document.getElementById("sb-draft-slug");
-    const kindEl = document.getElementById("sb-draft-kind");
-    const astEl = document.getElementById("sb-ast-tag");
-    const nameEl = document.getElementById("sb-draft-name");
-    const descEl = document.getElementById("sb-draft-desc");
-    const rulesEl = document.getElementById("sb-rules-view");
-    const codeEl = document.getElementById("sb-code-view");
-    const testBtn = document.getElementById("btn-sb-test-draft");
-    const saveBtn = document.getElementById("btn-sb-save-draft");
-
-    if (!draft) {
-      if (slugEl) slugEl.textContent = "NO DRAFT ACTIVE";
-      if (kindEl) { kindEl.textContent = "--"; kindEl.className = "tag"; }
-      if (astEl) astEl.style.display = "none";
-      if (nameEl) nameEl.textContent = "Start chatting to compose a blueprint";
-      if (descEl) descEl.textContent = "Rules, committee roles, and AST-safe Python code update live as you refine.";
-      if (rulesEl) rulesEl.innerHTML = '<div class="panel-meta" style="color:var(--ink-muted);">No rules drafted yet.</div>';
-      if (codeEl) codeEl.textContent = "# Strategy code / committee YAML appears here once drafted.";
-      if (testBtn) testBtn.disabled = true;
-      if (saveBtn) saveBtn.disabled = true;
-      return;
-    }
-
-    if (slugEl) slugEl.textContent = `SLUG: ${draft.slug}`;
-    if (kindEl) {
-      kindEl.textContent = String(draft.kind || "rule").toUpperCase();
-      kindEl.className = "tag green";
-    }
-    if (astEl) {
-      astEl.style.display = "inline-flex";
-      astEl.className = `tag ${draft.ast_safe ? "green" : "clay"}`;
-      astEl.textContent = draft.ast_safe ? "AST CLEAN" : "AST BLOCKED";
-    }
-    if (nameEl) nameEl.textContent = draft.name || draft.slug;
-    if (descEl) descEl.textContent = draft.description || "";
-    if (testBtn) testBtn.disabled = !draft.ast_safe || draft.kind === "swarm_preset";
-    if (saveBtn) saveBtn.disabled = !draft.ast_safe;
-
-    if (rulesEl) {
-      const r = draft.rules || {};
-      const rows = [
-        ["Entry Mode", r.entry_mode],
-        ["Trend Filter", `${r.sma_trend}-DMA`],
-        ["RSI Buy <=", r.rsi_buy_below],
-        ["Vol Spike >=", `${r.vol_spike_mult}x`],
-        ["Breakout Win", `${r.breakout_window}D`],
-        ["Stop-Loss", `${r.stop_loss_pct}%`],
-      ];
-      const kvHtml = `<div class="sb-kv-grid">${rows.map(([k, v]) => `<div class="sb-kv-row"><span style="color:var(--ink-muted);">${escapeHtml(k)}</span><strong>${escapeHtml(String(v ?? "--"))}</strong></div>`).join("")}</div>`;
-      const rolesHtml = (draft.roles || [])
-        .map((role) => `<div class="sb-role-mini"><strong>${escapeHtml(role.name)}</strong>: ${escapeHtml(String(role.system_prompt || "").slice(0, 140))}...</div>`)
-        .join("");
-      rulesEl.innerHTML = kvHtml + rolesHtml;
-    }
-
-    if (codeEl) {
-      codeEl.textContent = draft.generated_code || draft.generated_yaml || "# No preview available";
-    }
-  }
-
-  function appendBuilderMessage(role, htmlOrText, meta = {}) {
-    const list = document.getElementById("sb-messages");
-    if (!list) return;
-    const div = document.createElement("div");
-    div.className = `sb-msg ${role}`;
-    if (role === "user") {
-      div.innerHTML = `
-        <div class="sb-msg-head"><span class="tag">USER</span></div>
-        <div class="sb-msg-body">${escapeHtml(htmlOrText)}</div>
-      `;
-    } else {
-      const gr = meta.grounding;
-      const badgeTxt = meta.isDeterministic ? "DETERMINISTIC SANDBOX MATH" : "AI ARCHITECT";
-      const badgeCls = meta.isDeterministic ? "green" : "amber";
-      const grPill = gr && gr.total > 0
-        ? `<span class="tag ${gr.verified ? "green" : "clay"}">${gr.verified ? `VERIFIED (${gr.matched}/${gr.total})` : "UNVERIFIED"}</span>`
-        : "";
-      div.innerHTML = `
-        <div class="sb-msg-head">
-          <div style="display:flex; gap:6px; align-items:center;">
-            <span class="tag ${badgeCls}">${badgeTxt}</span>
-            ${grPill}
-          </div>
-          <span class="panel-meta mono">${escapeHtml(meta.runId ? `run:${meta.runId}` : "")}</span>
-        </div>
-        <div class="sb-msg-body role-report" style="border:none; background:transparent; padding:0; max-height:none;">${formatReportHtml(htmlOrText)}</div>
-      `;
-    }
-    list.appendChild(div);
-    list.scrollTop = list.scrollHeight;
-  }
-
-  async function sendBuilderMessage(text) {
-    const msg = (text || "").trim();
-    if (!msg || state.builderBusy) return;
-    state.builderBusy = true;
-    const sendBtn = document.getElementById("btn-sb-send");
-    if (sendBtn) { sendBtn.disabled = true; sendBtn.textContent = "Thinking..."; }
-    appendBuilderMessage("user", msg);
-    document.getElementById("sb-save-feedback")?.classList.remove("visible");
-
+  async function createNewAssistantChat(opts = { focus: true }) {
     try {
-      const res = await api("/api/strategy-builder/chat", {
+      await cleanupEmptyAssistantSession();
+      const res = await api("/api/chat/threads", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          session_id: state.builderSessionId,
-          message: msg,
-          symbol: state.symbol,
-          period: ["1d", "5d"].includes(state.period) ? "1y" : state.period,
-          active_run_id: state.builderRunId || state.selectedRunId,
-          draft_override: state.builderDraft,
-        }),
+        body: JSON.stringify({ symbol: "", period: state.period }),
       });
-      state.builderSessionId = res.session_id || state.builderSessionId;
+      state.assistantSessionId = res.session_id;
+      state.assistantHasMessages = false;
       saveUiState();
-      if (res.draft) renderBuilderDraft(res.draft);
-      if (res.steps) renderBuilderSteps(res.steps);
-      if (res.threads) renderBuilderThreads(res.threads);
-      if (res.run_id) {
-        state.builderRunId = res.run_id;
-        await loadBacktestRuns(res.run_id);
-      }
-
-      const grTag = document.getElementById("sb-grounding-tag");
-      const gr = res.grounding || {};
-      if (grTag) {
-        grTag.className = `tag ${gr.verified ? "green" : "clay"}`;
-        grTag.textContent = gr.total > 0 ? `grounding: ${gr.matched}/${gr.total}` : "grounding: verified";
-      }
-      appendBuilderMessage("assistant", res.reply || "", {
-        isDeterministic: res.intent === "run_test" || res.intent === "analyze",
-        grounding: res.grounding,
-        runId: res.run_id,
-      });
+      renderAssistantMessages(res.messages || [], res.title || "New Chat");
+      const listRes = await api("/api/chat/threads");
+      renderSidebarRecentThreads(listRes.threads || []);
+      switchView("assistant", { focusInput: opts.focus !== false });
     } catch (err) {
-      appendBuilderMessage("assistant", `Builder error: ${err.message}`, { isDeterministic: false });
-    } finally {
-      state.builderBusy = false;
-      if (sendBtn) { sendBtn.disabled = false; sendBtn.textContent = "Send"; }
+      console.error("Failed creating chat session", err);
     }
   }
 
-  async function testBuilderDraft() {
-    if (!state.builderDraft || state.builderBusy) return;
-    state.builderBusy = true;
-    const btn = document.getElementById("btn-sb-test-draft");
-    if (btn) { btn.disabled = true; btn.textContent = "Running Sandbox..."; }
+  async function loadAssistantThread(sessionId, switchToView = false) {
+    if (!sessionId) return;
     try {
-      const testPeriod = ["1d", "5d"].includes(state.period) ? "1y" : state.period;
-      const res = await api("/api/strategy-builder/run-draft", {
+      if (sessionId !== state.assistantSessionId) {
+        await cleanupEmptyAssistantSession(sessionId);
+      }
+      const data = await api(`/api/chat/threads/${encodeURIComponent(sessionId)}`);
+      state.assistantSessionId = data.session_id;
+      state.assistantHasMessages = (data.messages || []).length > 0;
+      saveUiState();
+      renderAssistantMessages(data.messages || [], data.title || "New Chat");
+      renderSidebarRecentThreads(state.assistantThreads);
+      if (switchToView) {
+        switchView("assistant");
+      } else {
+        syncSidebarActive();
+      }
+    } catch (err) {
+      console.error("Failed loading assistant thread", err);
+    }
+  }
+
+  async function renameAssistantThread(sessionId, currentTitle) {
+    const nextTitle = window.prompt("Rename chat session:", currentTitle || "");
+    if (!sessionId || !nextTitle || !nextTitle.trim()) return;
+    try {
+      const res = await api(`/api/chat/threads/${encodeURIComponent(sessionId)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: nextTitle.trim() }),
+      });
+      if (res.threads) renderSidebarRecentThreads(res.threads);
+      if (sessionId === state.assistantSessionId) {
+        const heading = document.getElementById("assistant-thread-title");
+        if (heading) heading.textContent = res.title || nextTitle.trim();
+      }
+    } catch (err) {
+      console.error("Failed renaming chat", err);
+    }
+  }
+
+  async function deleteAssistantThread(sessionId) {
+    if (!sessionId) return;
+    try {
+      const res = await api(`/api/chat/threads/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
+      const remaining = res.threads || [];
+      renderSidebarRecentThreads(remaining);
+      if (sessionId === state.assistantSessionId) {
+        if (remaining.length) {
+          await loadAssistantThread(remaining[0].session_id, state.activeView === "assistant");
+        } else {
+          state.assistantSessionId = "";
+          saveUiState();
+          renderAssistantMessages([], "New Chat");
+          syncSidebarActive();
+        }
+      }
+    } catch (err) {
+      console.error("Failed deleting chat", err);
+    }
+  }
+
+  async function applyAssistantUiActions(actions) {
+    if (!Array.isArray(actions)) return;
+    for (const act of actions) {
+      if (!act || !act.type) continue;
+      if (act.type === "navigate") {
+        if (act.symbol && act.symbol !== state.symbol) {
+          await loadMarket(act.symbol, state.period, state.interval);
+        }
+        if (act.view) {
+          switchView(act.view);
+          if (act.view === "research" && act.deck) switchDeckTab(act.deck, { scroll: true });
+        }
+      } else if (act.type === "select_strategy") {
+        await loadAssistantCatalog();
+        const btSel = document.getElementById("bt-strategy");
+        if (btSel && act.slug) btSel.value = act.slug;
+      } else if (act.type === "backtest_completed" && act.run_id) {
+        await loadBacktestRuns(act.run_id);
+      }
+    }
+  }
+
+  async function sendAssistantMessage(text) {
+    const msg = (text || "").trim();
+    if (!msg || state.assistantBusy) return;
+    state.assistantBusy = true;
+
+    const sendBtn = document.getElementById("btn-assistant-send");
+    const statusPill = document.getElementById("assistant-status-pill");
+    const list = document.getElementById("assistant-messages");
+    if (sendBtn) sendBtn.disabled = true;
+    if (statusPill) {
+      statusPill.className = "badge-table warning";
+      statusPill.textContent = "RUNNING TOOLS";
+    }
+
+    if (list) {
+      const uDiv = document.createElement("div");
+      uDiv.className = "assistant-msg user";
+      uDiv.textContent = msg;
+      const pDiv = document.createElement("div");
+      pDiv.className = "assistant-msg assistant";
+      pDiv.id = "assistant-pending-row";
+      pDiv.innerHTML = '<div class="assistant-thinking"><span>Inspecting tools &amp; grounding response</span><i></i><i></i><i></i></div>';
+      list.appendChild(uDiv);
+      list.appendChild(pDiv);
+      list.scrollTop = list.scrollHeight;
+    }
+
+    try {
+      const res = await api("/api/chat/send", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          session_id: state.builderSessionId,
-          draft: state.builderDraft,
-          symbol: state.symbol,
-          period: testPeriod,
-          product: "DELIVERY",
-          capital: 100000,
+          session_id: state.assistantSessionId || null,
+          message: msg,
+          symbol: "",
+          period: state.period,
         }),
       });
-      state.builderRunId = res.run_id;
-      await loadBacktestRuns(res.run_id);
-      if (res.threads) renderBuilderThreads(res.threads);
-      appendBuilderMessage("assistant", res.analysis || "Sandbox run complete.", {
-        isDeterministic: true,
-        grounding: res.grounding,
-        runId: res.run_id,
-      });
-      renderBuilderSteps([
-        { step: "ast_scrub", status: "done", detail: "0 violations" },
-        { step: "run_backtest", status: "done", detail: `${state.symbol} · ${testPeriod}` },
-        { step: "grounding_check", status: "done", detail: `${res.grounding?.matched || 0}/${res.grounding?.total || 0} verified` },
-      ]);
+      state.assistantSessionId = res.session_id || state.assistantSessionId;
+      saveUiState();
+      renderAssistantMessages(res.messages || [], res.title || "New Chat");
+      if (res.threads) renderSidebarRecentThreads(res.threads);
+      if (statusPill) {
+        const gr = res.grounding || {};
+        statusPill.className = gr.verified === false ? "badge-table danger" : "badge-table success";
+        statusPill.textContent = gr.total > 0 ? `GROUNDED (${gr.matched}/${gr.total})` : "AGENT READY";
+      }
+      await applyAssistantUiActions(res.ui_actions);
+      syncSidebarActive();
     } catch (err) {
-      appendBuilderMessage("assistant", `Sandbox execution failed: ${err.message}`, { isDeterministic: true });
+      document.getElementById("assistant-pending-row")?.remove();
+      if (list) {
+        const errDiv = document.createElement("div");
+        errDiv.className = "assistant-msg assistant";
+        errDiv.innerHTML = `<div class="assistant-msg-body text-danger">Assistant error: ${escapeHtml(err.message)}</div>`;
+        list.appendChild(errDiv);
+      }
+      if (statusPill) {
+        statusPill.className = "badge-table danger";
+        statusPill.textContent = "ERROR";
+      }
     } finally {
-      state.builderBusy = false;
-      if (btn) { btn.disabled = false; btn.textContent = `Test on ${state.symbol}`; }
+      state.assistantBusy = false;
+      if (sendBtn) sendBtn.disabled = false;
     }
   }
 
-  async function saveBuilderDraft() {
-    if (!state.builderDraft || state.builderBusy) return;
-    const btn = document.getElementById("btn-sb-save-draft");
-    const fb = document.getElementById("sb-save-feedback");
-    if (btn) btn.disabled = true;
+  async function handleAssistantConfirm(actionType, proposalId) {
+    if (!state.assistantSessionId || !actionType || state.assistantBusy) return;
+    state.assistantBusy = true;
+    const statusPill = document.getElementById("assistant-status-pill");
     try {
-      const res = await api("/api/strategy-builder/save", {
+      const res = await api("/api/chat/confirm-action", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          session_id: state.builderSessionId,
-          draft: state.builderDraft,
+          session_id: state.assistantSessionId,
+          action_type: actionType,
+          proposal_id: proposalId || "",
         }),
       });
-      syncStrategyAndPresetDropdowns(res.strategies, res.presets);
-      if (res.threads) renderBuilderThreads(res.threads);
-      const btSel = document.getElementById("bt-strategy");
-      if (btSel && res.strategies?.[res.slug]) btSel.value = res.slug;
-      const swSel = document.getElementById("swarm-preset");
-      if (swSel && res.presets?.[res.slug]) {
-        swSel.value = res.slug;
-        renderPipelineForPreset(res.slug);
+      if (res.messages) {
+        const titleEl = document.getElementById("assistant-thread-title");
+        renderAssistantMessages(res.messages, titleEl?.textContent || "New Chat");
       }
-      if (fb) {
-        fb.classList.remove("err");
-        fb.classList.add("visible", "ok");
-        fb.innerHTML = `<strong>SAVED TO WORKSTATION:</strong> <code>${escapeHtml(res.slug)}</code> registered (${escapeHtml((res.saved_paths || []).join(", "))}). Now selectable in Time-Machine / Swarm.`;
+      if (res.threads) renderSidebarRecentThreads(res.threads);
+      if (res.status === "added") {
+        if (res.strategies) {
+          syncStrategyAndPresetDropdowns(res.strategies, null, res.custom_strategies, null);
+        } else {
+          await loadAssistantCatalog();
+        }
+        const btSel = document.getElementById("bt-strategy");
+        if (btSel && res.slug) btSel.value = res.slug;
+        if (statusPill) {
+          statusPill.className = "badge-table success";
+          statusPill.textContent = `ADDED: ${res.slug}`;
+        }
+      } else if (actionType === "execute_order") {
+        await Promise.all([loadPortfolio(), loadLedger()]);
+        if (statusPill) {
+          statusPill.className = res.status === "filled" ? "badge-table success" : "badge-table danger";
+          statusPill.textContent = res.status === "filled" ? "ORDER FILLED" : "ORDER REJECTED";
+        }
       }
     } catch (err) {
-      if (fb) {
-        fb.classList.remove("ok");
-        fb.classList.add("visible", "err");
-        fb.textContent = `Save failed: ${err.message}`;
-      }
+      console.error("Failed confirming assistant action", err);
     } finally {
-      if (btn) btn.disabled = false;
+      state.assistantBusy = false;
     }
-  }
-
-  function resetBuilderThread() {
-    startNewBuilderThread();
   }
 
   async function init() {
     restoreUiState();
+    initSparkShell();
     bindEvents();
-    switchView(state.activeView, { force: true, skipScroll: true });
+    switchView(state.activeView, { force: true, skipScroll: true, focusInput: false });
     switchDeckTab(state.activeDeckTab);
+    syncSidebarActive();
     positionModeSlider();
-    positionDeckSlider();
     positionPeriodSlider();
     positionAuditSlider();
-    M.initScrollChoreography();
+    M.observeReveals(document);
     updateIstClock();
     setInterval(updateIstClock, 15000);
 
@@ -2938,7 +3107,8 @@
       loadMarket(state.symbol, state.period, state.interval),
       loadBacktestRuns(),
       loadSwarmPresetsAndHistory(),
-      loadBuilderCatalog(),
+      loadAssistantCatalog(),
+      loadAssistantThreads(),
     ]);
     loadLiveSignal(false);
 

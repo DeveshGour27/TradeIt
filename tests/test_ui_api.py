@@ -216,7 +216,6 @@ def test_reset_summary_and_full_reset(monkeypatch, tmp_path):
     assert "reset-ack-checkbox" in root.text
     assert "btn-reset-confirm" in root.text
     assert "Strategy Time-Machine" in root.text
-    assert "bt-quick-presets" in root.text
     assert "fundamentals-strip" in root.text
 
     summary = client.get("/api/reset/summary")
@@ -509,8 +508,8 @@ def test_live_signal_endpoint_with_ai_agents_and_fallback(monkeypatch, tmp_path)
     root = client.get("/")
     assert "live-signal-panel" in root.text
     assert "btn-live-signal" in root.text
-    assert "btn-collapse-dock" in root.text
-    assert "btn-expand-dock" in root.text
+    assert "sidebar-chat-new" in root.text
+    assert "sidebar-recent-chats" in root.text
     assert "bt-benchmark-toggle" in root.text
     assert "verdict-metrics-strip" in root.text
     assert "btn-ask-react" in root.text
@@ -583,7 +582,6 @@ def test_delisted_hdfc_migration_and_universal_symbol_search(tmp_path):
     assert "hero-live-price" in root.text
     assert "hero-day-change" in root.text
     assert "analytical-deck" in root.text
-    assert "deck-pill-slider" in root.text
     assert "period-pill-slider" in root.text
     assert "audit-pill-slider" in root.text
 

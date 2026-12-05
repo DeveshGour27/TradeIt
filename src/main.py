@@ -10,7 +10,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 import uvicorn
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -223,30 +223,6 @@ def swarm_status():
         "completed_roles": completed_roles,
         "events": events,
     }
-
-
-@app.get("/swarm/result")
-def swarm_result():
-    base = Path("runs") / f"swarm_{_swarm_preset}" if _swarm_preset else Path("runs")
-    result_path = base / "result.json" if base.exists() else None
-    if result_path and result_path.exists():
-        return json.loads(result_path.read_text())
-    return {"status": "not_ready"}
-
-
-@app.get("/audit-log")
-def audit_log(pe: PaperEngine = Depends(lambda: PaperEngine())):
-    try:
-        logs = pe.get_audit_log()
-        return {"audit_log": logs, "count": len(logs)}
-    finally:
-        pe.conn.close()
-
-
-@app.get("/swarm/presets")
-def swarm_presets():
-    from src.swarm.runtime import PRESETS
-    return {"presets": list(PRESETS.keys())}
 
 
 def run_cli():
