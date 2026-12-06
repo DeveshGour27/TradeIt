@@ -2750,7 +2750,26 @@
     let html = "";
     const ps = msg.pending_strategy;
     if (ps && ps.status === "awaiting_confirmation") {
-      const rules = ps.rules || {};
+      const rules = ps.parameters || (ps.draft && ps.draft.rules) || ps.rules || {};
+      const mode = String(rules.entry_mode || "custom");
+      const rsiPeriod = rules.rsi_period ?? 14;
+      const rsiOp = String(rules.rsi_buy_op || "le");
+      const rsiSym = rsiOp === "gt" ? ">" : rsiOp === "ge" ? "≥" : rsiOp === "lt" ? "<" : "≤";
+      const rsiVal = (rsiOp === "gt" || rsiOp === "ge") ? (rules.rsi_buy_above ?? 55) : (rules.rsi_buy_below ?? 40);
+      const trendMeta = mode === "keltner_breakout"
+        ? `Keltner: <strong>${escapeHtml(String(rules.ema_period ?? 20))} EMA ± ${escapeHtml(String(rules.atr_mult ?? 1.5))}×ATR(${escapeHtml(String(rules.atr_period ?? 14))})</strong>`
+        : mode === "volume_breakout"
+          ? `Breakout: <strong>${escapeHtml(String(rules.breakout_window ?? 20))}D High</strong>`
+          : rules.trend_type === "ema"
+            ? `Trend: <strong>${escapeHtml(String(rules.ema_period ?? 20))}-EMA</strong>`
+            : `Trend: <strong>${escapeHtml(String(rules.sma_trend ?? 50))}-DMA</strong>`;
+      const slMeta = rules.stop_type === "atr"
+        ? `${escapeHtml(String(rules.stop_atr_mult ?? 2.0))}×ATR(${escapeHtml(String(rules.atr_period ?? 14))})`
+        : `${escapeHtml(String(rules.stop_loss_pct ?? 2.0))}%`;
+      const unsupported = Array.isArray(ps.unsupported_indicators) ? ps.unsupported_indicators : [];
+      const warnRow = unsupported.length
+        ? `<div class="assistant-proposal-meta text-warning">Unsupported indicator(s) approximated: <strong>${escapeHtml(unsupported.join(", "))}</strong></div>`
+        : "";
       html += `
         <div class="assistant-proposal-block">
           <div class="assistant-proposal-head">
@@ -2758,8 +2777,9 @@
             <span class="tag green">${escapeHtml(ps.ast_safe ? "AST CLEAN" : "BLOCKED")} · slug: ${escapeHtml(ps.slug)}</span>
           </div>
           <div class="assistant-proposal-meta">
-            Entry: <code>${escapeHtml(rules.entry_mode || "custom")}</code> · Trend: <strong>${escapeHtml(String(rules.sma_trend || 50))}-DMA</strong> · RSI ≤ <strong>${escapeHtml(String(rules.rsi_buy_below || 35))}</strong> · Vol ≥ <strong>${escapeHtml(String(rules.vol_spike_mult || 1.5))}x</strong> · Stop-Loss: <strong>${escapeHtml(String(rules.stop_loss_pct || 2.0))}%</strong>
+            Entry: <code>${escapeHtml(mode)}</code> · ${trendMeta} · RSI(${escapeHtml(String(rsiPeriod))}) ${rsiSym} <strong>${escapeHtml(String(rsiVal))}</strong> · Vol ≥ <strong>${escapeHtml(String(rules.vol_spike_mult ?? 1.2))}x</strong> · Stop-Loss: <strong>${slMeta}</strong>
           </div>
+          ${warnRow}
           <div class="assistant-proposal-actions">
             <button type="button" class="btn-custom btn-custom-primary btn-custom-sm" data-confirm-action="register_strategy" data-proposal-id="${escapeHtml(ps.proposal_id || "")}">
               <i class="bi bi-plus-circle me-1"></i>Add to Backtest

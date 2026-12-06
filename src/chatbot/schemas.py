@@ -39,6 +39,7 @@ class StrategyProposalModel(BaseModel):
     exit_rules: list[str] = Field(default_factory=list)
     stop_loss_pct: float = Field(default=2.0, ge=0.1, le=50.0)
     indicators: list[str] = Field(default_factory=list)
+    unsupported_indicators: list[str] = Field(default_factory=list)
     parameters: dict[str, Any] = Field(default_factory=dict)
     already_in_catalog: bool = False
     matching_slug: str | None = None

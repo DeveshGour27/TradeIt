@@ -205,3 +205,72 @@ def test_strategy_builder_sandbox_blocks_unsafe_code():
     bad_code = sb_mod.generate_strategy_python("evil", "Evil", "bad", {}) + "\nimport os\nos.system('id')\n"
     violations = scrub(bad_code)
     assert any("blocked import: os" in v for v in violations)
+
+
+def test_keltner_squeeze_momentum_parsing_codegen_and_unsupported_detection(monkeypatch):
+    import sys
+
+    import numpy as np
+    import pandas as pd
+
+    from src.trading import indian_fees as indian_fees_mod
+
+    monkeypatch.setitem(sys.modules, "indian_fees", indian_fees_mod)
+
+    prompt = (
+        'Let\'s test a new swing trading strategy called "Keltner Squeeze Momentum":\n'
+        "- Entry (Long): Close breaks above the upper 20-period Keltner Channel (20 EMA + 1.5 * 20 ATR), "
+        "14-period RSI is above 55, and volume is at least 1.3x the 20-day average volume.\n"
+        "- Exit: Close falls below the 20 EMA or RSI drops below 45.\n"
+        "- Stop-Loss: 2.0 * ATR(14) below entry price.\n"
+        "- Parameters: ema_period=20, atr_period=14, atr_mult=1.5, rsi_period=14, vol_mult=1.3, stop_atr_mult=2.0."
+    )
+    draft = sb_mod._parse_rules_and_committee_from_text(prompt, None)
+    assert draft["name"] == "Keltner Squeeze Momentum"
+    assert draft["slug"] == "keltner_squeeze_momentum"
+    assert draft["ast_safe"] is True
+    assert draft["ast_violations"] == []
+
+    r = draft["rules"]
+    assert r["entry_mode"] == "keltner_breakout"
+    assert r["trend_type"] == "ema"
+    assert r["ema_period"] == 20
+    assert r["atr_period"] == 14
+    assert r["atr_mult"] == 1.5
+    assert r["rsi_period"] == 14
+    assert r["rsi_buy_op"] == "ge"
+    assert r["rsi_buy_above"] == 55.0
+    assert r["rsi_sell_op"] == "le"
+    assert r["rsi_sell_below"] == 45.0
+    assert r["exit_below_ema"] is True
+    assert r["vol_spike_mult"] == 1.3
+    assert r["stop_type"] == "atr"
+    assert r["stop_atr_mult"] == 2.0
+
+    assert sb_mod.detect_unsupported_indicators(prompt) == []
+    assert sb_mod.detect_unsupported_indicators("Use Ichimoku cloud and SuperTrend confirmation") == [
+        "Ichimoku",
+        "SuperTrend",
+    ]
+
+    # Verify generated Python code executes compute_signals accurately
+    code = sb_mod.generate_strategy_python(draft["slug"], draft["name"], draft["description"], r)
+    ns: dict = {}
+    exec(compile(code, "<keltner_test>", "exec"), ns)  # noqa: S102
+    closes = (
+        [100.0 + (0.3 if i % 2 == 0 else -0.1) for i in range(45)]
+        + [102.0, 104.0, 110.0, 118.0, 125.0, 124.0, 116.0, 106.0, 99.0, 95.0]
+        + [94.0] * 5
+    )
+    vols = [1000.0] * 45 + [1200.0, 1300.0, 1800.0, 2200.0, 2400.0, 1600.0, 1200.0, 1100.0, 1100.0, 1100.0] + [1000.0] * 5
+    df = pd.DataFrame({
+        "Open": np.array(closes) - 0.5,
+        "High": np.array(closes) + 1.0,
+        "Low": np.array(closes) - 1.0,
+        "Close": np.array(closes),
+        "Volume": np.array(vols),
+    })
+    sig = ns["compute_signals"](df)
+    assert {"ema", "atr", "kc_up", "kc_low", "buy_sig", "sell_sig"}.issubset(sig.columns)
+    assert bool(sig["buy_sig"].iloc[48:50].any())
+    assert bool(sig["sell_sig"].iloc[53:56].any())

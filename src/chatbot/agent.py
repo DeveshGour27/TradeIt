@@ -91,20 +91,51 @@ def _deterministic_fallback_turn(ctx: _TurnContext) -> str:
             return txt + f"\n\nRun ID: `{bt_res.get('run_id')}`"
 
     # 4. Strategy description / proposal (NEVER saves without confirmation)
-    if re.search(r"\b(create|draft|propose|make|strategy|rsi|sma|dma|breakout|bollinger|stop[- ]?loss|volume spike)\b", low):
+    if re.search(r"\b(create|draft|propose|make|strategy|rsi|sma|dma|ema|atr|keltner|breakout|bollinger|stop[- ]?loss|volume spike)\b", low):
         res = json.loads(_DetectAndProposeStrategyTool(ctx).execute(strategy_text=msg))
         if res.get("already_in_catalog") and res.get("matching_slug"):
             return (
                 f"An equivalent strategy (`{res['matching_slug']}`) already exists in your Backtest catalog. "
                 f"You can still customize parameters or click **Add to Backtest** below to save a custom variant."
             )
+        p = res.get("parameters") or {}
+        if p.get("stop_type") == "atr":
+            sl_text = f"{p.get('stop_atr_mult', 2.0)} × ATR({p.get('atr_period', 14)})"
+        else:
+            sl_text = f"{res['stop_loss_pct']}%"
+        rsi_buy_op = str(p.get("rsi_buy_op") or "le")
+        rsi_buy_sym = ">" if rsi_buy_op == "gt" else ("≥" if rsi_buy_op == "ge" else ("<" if rsi_buy_op == "lt" else "≤"))
+        rsi_buy_val = p.get("rsi_buy_above") if rsi_buy_op in ("gt", "ge") else p.get("rsi_buy_below")
+        mode = str(p.get("entry_mode") or "rsi_trend_pullback")
+        if mode == "keltner_breakout":
+            param_line = (
+                f"EMA {p.get('ema_period', 20)}, ATR {p.get('atr_period', 14)} ({p.get('atr_mult', 1.5)}x), "
+                f"RSI({p.get('rsi_period', 14)}) {rsi_buy_sym} {rsi_buy_val}, Vol ≥ {p.get('vol_spike_mult', 1.2)}x, "
+                f"Stop-Loss {sl_text}"
+            )
+        elif mode == "volume_breakout":
+            param_line = (
+                f"Donchian {p.get('breakout_window', 20)}D, SMA {p.get('sma_trend', 50)}, "
+                f"Vol ≥ {p.get('vol_spike_mult', 1.2)}x, Stop-Loss {sl_text}"
+            )
+        else:
+            trend_txt = f"EMA {p.get('ema_period', 20)}" if p.get("trend_type") == "ema" else f"SMA {p.get('sma_trend', 50)}"
+            param_line = (
+                f"{trend_txt}, RSI({p.get('rsi_period', 14)}) {rsi_buy_sym} {rsi_buy_val}, "
+                f"Vol ≥ {p.get('vol_spike_mult', 1.2)}x, Stop-Loss {sl_text}"
+            )
+        unsupported = res.get("unsupported_indicators") or []
+        warn_block = (
+            f"\n\n⚠️ **Engine Mismatch Warning:** Unsupported indicator(s) detected: {', '.join(unsupported)}."
+            if unsupported
+            else ""
+        )
         return (
             f"### Proposed Strategy: {res['name']}\n"
             f"- **Entry:** {'; '.join(res['entry_rules'])}\n"
             f"- **Exit:** {'; '.join(res['exit_rules'])}\n"
-            f"- **Stop-Loss:** {res['stop_loss_pct']}%\n"
-            f"- **Parameters:** SMA {res['parameters'].get('sma_trend')}, RSI <= {res['parameters'].get('rsi_buy_below')}, "
-            f"Vol >= {res['parameters'].get('vol_spike_mult')}x\n\n"
+            f"- **Stop-Loss:** {sl_text}\n"
+            f"- **Parameters:** {param_line}{warn_block}\n\n"
             f"This strategy isn't in your Backtest catalog yet. Would you like me to add it to your Backtest strategy dropdown?"
         )
 
@@ -232,7 +263,7 @@ def run_assistant_turn(
             f"[Core Operating Rules]\n"
             f"1. Unbounded Scope: Never lock or bias responses toward any single UI ticker. Analyze any NSE/BSE/global ticker(s) mentioned by the user, or answer general finance, macro, and trading questions directly.\n"
             f"2. Grounded Data Only: Before citing live prices, indicators, portfolio holdings, fees, or backtest metrics, call the relevant tool (`fetch_mentioned_data`, `run_backtest_action`, etc.). Never invent market numbers or backtest results. Use `web_search_action` when queries involve recent news, earnings, corporate actions, or regulatory/tax changes.\n"
-            f"3. Custom Strategy Workflow: When the user describes or discusses a trading strategy not already in Backtest Strategies, call `detect_and_propose_strategy` to map its entry, exit, stop-loss, and parameters, then ask if they want to add it to Backtest.\n"
+            f"3. Custom Strategy Workflow: When the user describes or discusses a trading strategy not already in Backtest Strategies, call `detect_and_propose_strategy` to map its entry, exit, stop-loss, and parameters (natively supports EMA, ATR, Keltner Channels, RSI >/< comparisons, SMA/DMA, Bollinger Bands, Donchian Channels, and Volume Ratio), then ask if they want to add it to Backtest. Only warn about indicator mismatch when `unsupported_indicators` in the tool output is non-empty.\n"
             f"4. Strict Confirmation Gates: Use `draft_paper_order` only to preview an unconfirmed ticket. NEVER call `register_strategy_to_backtest` or execute a paper order unless the user has explicitly confirmed that exact action in the conversation.\n"
             f"5. Trading Rigor: Frame trade setups and strategy evaluations with clear entry/exit logic, invalidation/stop-loss levels, position sizing or drawdown risk, and regime/failure-mode caveats.\n\n"
             f"[Response Style]\n"

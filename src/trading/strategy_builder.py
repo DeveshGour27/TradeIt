@@ -73,14 +73,25 @@ def get_all_strategy_descriptions() -> dict[str, str]:
 def default_rule_spec() -> dict[str, Any]:
     return {
         "entry_mode": "rsi_trend_pullback",
+        "trend_type": "sma",
         "sma_fast": 20,
         "sma_trend": 50,
+        "ema_period": 20,
+        "atr_period": 14,
+        "atr_mult": 1.5,
         "rsi_period": 14,
+        "rsi_buy_op": "le",
         "rsi_buy_below": 40.0,
+        "rsi_buy_above": 55.0,
+        "rsi_sell_op": "ge",
         "rsi_sell_above": 65.0,
+        "rsi_sell_below": 45.0,
+        "exit_below_ema": False,
         "vol_spike_mult": 1.2,
         "breakout_window": 20,
+        "stop_type": "pct",
         "stop_loss_pct": 2.0,
+        "stop_atr_mult": 2.0,
         "take_profit_pct": 0.0,
     }
 
@@ -98,7 +109,18 @@ import numpy as np
 from indian_fees import compute_fees
 
 STRATEGY_SLUG = {json.dumps(slug)}
-RULE_SPEC = {json.dumps(r, indent=4)}
+RULE_SPEC = {repr(r)}
+
+
+def _cmp_series(series: Any, op: str, threshold: float) -> Any:
+    """Compare a numeric pandas Series against threshold using string operator."""
+    if op == "gt":
+        return series > threshold
+    if op == "ge":
+        return series >= threshold
+    if op == "lt":
+        return series < threshold
+    return series <= threshold
 
 
 def compute_signals(df: pd.DataFrame) -> pd.DataFrame:
@@ -111,6 +133,9 @@ def compute_signals(df: pd.DataFrame) -> pd.DataFrame:
 
     sma_fast_n = int(RULE_SPEC.get("sma_fast", 20))
     sma_trend_n = int(RULE_SPEC.get("sma_trend", 50))
+    ema_n = int(RULE_SPEC.get("ema_period", 20))
+    atr_n = int(RULE_SPEC.get("atr_period", 14))
+    atr_mult = float(RULE_SPEC.get("atr_mult", 1.5))
     rsi_n = int(RULE_SPEC.get("rsi_period", 14))
     brk_n = int(RULE_SPEC.get("breakout_window", 20))
 
@@ -121,29 +146,44 @@ def compute_signals(df: pd.DataFrame) -> pd.DataFrame:
     out["rsi"] = 100.0 - (100.0 / (1.0 + rs))
     out["sma_fast"] = closes.rolling(sma_fast_n).mean()
     out["sma_trend"] = closes.rolling(sma_trend_n).mean()
+    out["ema"] = closes.ewm(span=ema_n, adjust=False).mean()
+    prev_c = closes.shift(1)
+    tr = pd.concat([(highs - lows), (highs - prev_c).abs(), (lows - prev_c).abs()], axis=1).max(axis=1)
+    out["atr"] = tr.rolling(atr_n).mean()
+    out["kc_up"] = out["ema"] + atr_mult * out["atr"]
+    out["kc_low"] = out["ema"] - atr_mult * out["atr"]
     out["don_hi"] = highs.rolling(brk_n).max().shift(1)
     out["don_lo"] = lows.rolling(brk_n).min().shift(1)
     out["vol_ratio"] = vols / vols.rolling(20).mean().replace(0, np.nan)
 
     mode = str(RULE_SPEC.get("entry_mode", "rsi_trend_pullback"))
-    rsi_buy = float(RULE_SPEC.get("rsi_buy_below", 40.0))
-    rsi_sell = float(RULE_SPEC.get("rsi_sell_above", 65.0))
+    trend_series = out["ema"] if str(RULE_SPEC.get("trend_type", "sma")) == "ema" else out["sma_trend"]
+    rsi_buy_op = str(RULE_SPEC.get("rsi_buy_op", "le"))
+    rsi_buy_val = float(RULE_SPEC.get("rsi_buy_above", 55.0) if rsi_buy_op in ("gt", "ge") else RULE_SPEC.get("rsi_buy_below", 40.0))
+    rsi_sell_op = str(RULE_SPEC.get("rsi_sell_op", "ge"))
+    rsi_sell_val = float(RULE_SPEC.get("rsi_sell_below", 45.0) if rsi_sell_op in ("lt", "le") else RULE_SPEC.get("rsi_sell_above", 65.0))
     vol_mult = float(RULE_SPEC.get("vol_spike_mult", 1.2))
+    exit_below_ema = bool(RULE_SPEC.get("exit_below_ema", mode == "keltner_breakout"))
 
-    if mode == "volume_breakout":
+    rsi_buy_cond = _cmp_series(out["rsi"], rsi_buy_op, rsi_buy_val)
+    rsi_sell_cond = _cmp_series(out["rsi"], rsi_sell_op, rsi_sell_val)
+
+    if mode == "keltner_breakout":
+        out["buy_sig"] = (closes > out["kc_up"]) & rsi_buy_cond & (out["vol_ratio"] >= vol_mult)
+        out["sell_sig"] = ((closes < out["ema"]) if exit_below_ema else False) | rsi_sell_cond
+    elif mode == "volume_breakout":
         out["buy_sig"] = (closes > out["don_hi"]) & (out["vol_ratio"] >= vol_mult)
         out["sell_sig"] = (closes < out["don_lo"]) | (closes < out["sma_fast"])
     elif mode == "sma_crossover":
         out["buy_sig"] = (out["sma_fast"] > out["sma_trend"]) & (out["vol_ratio"] >= vol_mult)
         out["sell_sig"] = out["sma_fast"] < out["sma_trend"]
     else:
-        # RSI pullback inside positive trend filter
         out["buy_sig"] = (
-            (closes > out["sma_trend"])
-            & (out["rsi"] <= rsi_buy)
+            (closes > trend_series)
+            & rsi_buy_cond
             & (out["vol_ratio"].fillna(1.0) >= min(vol_mult, 1.0))
         )
-        out["sell_sig"] = (out["rsi"] >= rsi_sell) | (closes < out["sma_trend"] * 0.985)
+        out["sell_sig"] = rsi_sell_cond | (closes < trend_series * 0.985)
     return out
 
 
@@ -153,12 +193,15 @@ def run_backtest(symbol: str = "RELIANCE.NS", period: str = "1y", capital: float
     if df is None or df.empty:
         return {{"strategy": STRATEGY_SLUG, "symbol": symbol, "error": "no data"}}
     sig_df = compute_signals(df)
+    stop_type = str(RULE_SPEC.get("stop_type", "pct"))
     stop_pct = float(RULE_SPEC.get("stop_loss_pct", 0.0))
+    stop_atr_mult = float(RULE_SPEC.get("stop_atr_mult", 2.0))
     tp_pct = float(RULE_SPEC.get("take_profit_pct", 0.0))
 
     cash = float(capital)
     pos_qty = 0
     entry_px = 0.0
+    entry_atr = 0.0
     entry_fees = 0.0
     total_fees = 0.0
     trades = []
@@ -175,11 +218,16 @@ def run_backtest(symbol: str = "RELIANCE.NS", period: str = "1y", capital: float
                     cash -= cost
                     pos_qty = qty
                     entry_px = exec_px
+                    raw_atr = row["atr"] if "atr" in row else 0.0
+                    entry_atr = float(raw_atr) if pd.notna(raw_atr) else 0.0
                     entry_fees = fb.total
                     total_fees += fb.total
                     trades.append({{"date": dt_str, "side": "BUY", "qty": qty, "price": round(exec_px, 2), "fees": round(fb.total, 2), "pnl": 0.0}})
         elif pos_qty > 0:
-            hit_sl = stop_pct > 0 and px <= entry_px * (1.0 - stop_pct / 100.0)
+            if stop_type == "atr" and stop_atr_mult > 0 and entry_atr > 0:
+                hit_sl = px <= entry_px - stop_atr_mult * entry_atr
+            else:
+                hit_sl = stop_pct > 0 and px <= entry_px * (1.0 - stop_pct / 100.0)
             hit_tp = tp_pct > 0 and px >= entry_px * (1.0 + tp_pct / 100.0)
             if bool(row["sell_sig"]) or hit_sl or hit_tp:
                 fb = compute_fees(pos_qty, px, "SELL", "DELIVERY")
@@ -189,6 +237,7 @@ def run_backtest(symbol: str = "RELIANCE.NS", period: str = "1y", capital: float
                 total_fees += fb.total
                 trades.append({{"date": dt_str, "side": "SELL", "qty": pos_qty, "price": round(exec_px, 2), "fees": round(fb.total, 2), "pnl": round(pnl, 2)}})
                 pos_qty = 0
+                entry_atr = 0.0
                 entry_fees = 0.0
     return {{"strategy": STRATEGY_SLUG, "symbol": symbol, "trades": len(trades), "total_fees_inr": round(total_fees, 2)}}
 '''
@@ -276,13 +325,39 @@ def validate_custom_draft(draft: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_UNSUPPORTED_INDICATOR_PATTERNS: tuple[tuple[str, str], ...] = (
+    ("Ichimoku", r"\bichimoku\b"),
+    ("SuperTrend", r"\bsupertrend\b"),
+    ("VWAP", r"\bvwap\b"),
+    ("Fibonacci", r"\bfibonacci\b|\bfib\s+retracement\b"),
+    ("Stochastic", r"\bstochastic\b"),
+    ("ADX", r"\badx\b"),
+    ("Parabolic SAR", r"\bparabolic\s+sar\b|\bpsar\b"),
+    ("MACD", r"\bmacd\b"),
+)
+
+
+def detect_unsupported_indicators(message: str) -> list[str]:
+    """Return genuinely unsupported indicator names mentioned in strategy text."""
+    low = (message or "").lower()
+    return [label for label, pat in _UNSUPPORTED_INDICATOR_PATTERNS if re.search(pat, low)]
+
+
+def _parse_key_value_params(message: str) -> dict[str, float]:
+    """Extract explicit key=value numeric parameters such as ema_period=20."""
+    out: dict[str, float] = {}
+    for m in re.finditer(r"\b([a-z][a-z0-9_]{2,24})\s*=\s*(\d+(?:\.\d+)?)\b", (message or "").lower()):
+        out[m.group(1)] = float(m.group(2))
+    return out
+
+
 def _detect_intent(message: str, current_draft: dict[str, Any] | None) -> str:
     msg = (message or "").lower()
     if re.search(r"\bwhy\b|\bhow much\b|\bsideways\b|\bdrawdown\b|\bstatutory fee|\beat into\b|\bcompare\b|\bbuy\s*(?:&|and)\s*hold\b|\blose money\b|\blosing money\b|\blosing trades\b", msg):
         return "analyze"
-    if re.search(r"\btest\b|\brun\b|\bbacktest\b", msg) and (current_draft or re.search(r"\b[a-z]{2,12}\.(ns|bo)\b", msg)):
+    if re.search(r"\btest\b|\brun\b|\bbacktest\b", msg) and not re.search(r'\b(?:called|named)\s+["\']|\bentry\s*[:(]|\bexit\s*:', msg) and (current_draft or re.search(r"\b[a-z]{2,12}\.(ns|bo)\b", msg)):
         return "run_test"
-    if current_draft and any(k in msg for k in ("tighten", "widen", "change", "set ", "update", "make the ", "bear ", "bull ", "stop-loss", "stop loss", "sl ", "target", "rsi", "dma", "sma", "volume", "add a role", "risk")):
+    if current_draft and any(k in msg for k in ("tighten", "widen", "change", "set ", "update", "make the ", "bear ", "bull ", "stop-loss", "stop loss", "sl ", "target", "rsi", "dma", "sma", "ema", "atr", "keltner", "volume", "add a role", "risk")):
         return "refine"
     return "create"
 
@@ -304,7 +379,14 @@ def _parse_rules_and_committee_from_text(message: str, base_draft: dict[str, Any
     roles: list[dict[str, Any]] = [dict(r) for r in raw_roles if isinstance(r, dict)] if isinstance(raw_roles, list) else []
 
     mentions_committee = any(k in low for k in ("bull", "bear", "committee", "swarm", "debate", "multi-angle", "pm"))
-    mentions_rules = any(k in low for k in ("rsi", "sma", "dma", "volume", "spike", "breakout", "high", "stop-loss", "stop loss", "sl", "bollinger", "momentum", "pullback", "mean reversion"))
+    mentions_rules = any(
+        k in low
+        for k in (
+            "rsi", "sma", "dma", "ema", "atr", "keltner", "volume", "spike",
+            "breakout", "high", "stop-loss", "stop loss", "sl", "bollinger",
+            "momentum", "pullback", "mean reversion",
+        )
+    )
 
     if base_draft is None:
         if mentions_committee and mentions_rules:
@@ -316,15 +398,46 @@ def _parse_rules_and_committee_from_text(message: str, base_draft: dict[str, Any
     elif mentions_committee and draft.get("kind") == "backtest_strategy":
         draft["kind"] = "hybrid"
 
-    # Extract indicator parameters cleanly
-    if "volume" in low and ("spike" in low or "high" in low or "20" in low or "above" in low):
+    # Determine entry_mode with channel/EMA strategies taking precedence over bare volume mentions
+    has_keltner = "keltner" in low or ("ema" in low and "atr" in low and any(w in low for w in ("channel", "squeeze", "upper", "atr_mult")))
+    if has_keltner:
+        rules["entry_mode"] = "keltner_breakout"
+        rules["trend_type"] = "ema"
+    elif "bollinger" in low or ("band" in low and "reversion" in low):
+        rules["entry_mode"] = "bollinger_reversion"
+    elif (
+        ("volume" in low and any(w in low for w in ("spike", "rolling high", "day high", "bar high", "donchian")))
+        or re.search(r"\b(\d+)\s*-?\s*(?:day|bar)\s+high\b", low)
+        or ("volume" in low and "above" in low and "ema" not in low and "rsi" not in low)
+    ):
         rules["entry_mode"] = "volume_breakout"
     elif ("sma" in low or "dma" in low) and "rsi" not in low and "pullback" not in low and "breakout" not in low:
         rules["entry_mode"] = "sma_crossover"
     elif "rsi" in low or "pullback" in low or "mean reversion" in low:
         rules["entry_mode"] = "rsi_trend_pullback"
 
-    vol_m = re.search(r"(\d+(?:\.\d+)?)\s*x\b", low)
+    if "ema" in low and "sma" not in low and "dma" not in low:
+        rules["trend_type"] = "ema"
+
+    ema_m = re.search(r"(\d+)\s*-?\s*(?:period\s+|bar\s+|day\s+)?ema\b|\bema\s*\(\s*(\d+)\s*\)", low)
+    if ema_m:
+        rules["ema_period"] = max(2, min(200, int(ema_m.group(1) or ema_m.group(2))))
+
+    atr_m = re.search(r"\batr\s*\(\s*(\d+)\s*\)|(\d+)\s*-?\s*(?:period\s+)?atr\b", low)
+    if atr_m:
+        rules["atr_period"] = max(2, min(100, int(atr_m.group(1) or atr_m.group(2))))
+
+    kc_mult_m = re.search(
+        r"(?:ema\s*[+\-]\s*|keltner[^\n.;]*?)(\d+(?:\.\d+)?)\s*(?:\*|x)\s*(?:\d+\s*)?atr\b",
+        low,
+    )
+    if kc_mult_m:
+        rules["atr_mult"] = max(0.25, min(6.0, float(kc_mult_m.group(1))))
+
+    vol_m = (
+        re.search(r"(?:vol(?:ume)?[^\n.;]*?)(\d+(?:\.\d+)?)\s*x\b", low)
+        or re.search(r"(\d+(?:\.\d+)?)\s*x\b", low)
+    )
     if vol_m:
         rules["vol_spike_mult"] = float(vol_m.group(1))
 
@@ -336,17 +449,91 @@ def _parse_rules_and_committee_from_text(message: str, base_draft: dict[str, Any
     if dma_m:
         rules["sma_trend"] = max(10, min(200, int(dma_m.group(1))))
 
-    rsi_m = re.search(r"rsi(?:\s*(?:below|under|<|<=|pullback))?\s*(\d{2})", low)
-    if rsi_m:
-        rules["rsi_buy_below"] = float(max(15, min(70, int(rsi_m.group(1)))))
+    # RSI period + directional entry/exit comparisons (avoids confusing "14-period RSI" with threshold)
+    rsi_p_m = re.search(r"(\d+)\s*-?\s*(?:period|bar|day)\s+rsi\b|\brsi\s*\(\s*(\d+)\s*\)", low)
+    if rsi_p_m:
+        rules["rsi_period"] = max(2, min(50, int(rsi_p_m.group(1) or rsi_p_m.group(2))))
+
+    exit_split = re.split(r"\bexit\s*[:\-]", low, maxsplit=1)
+    entry_text = exit_split[0]
+    exit_text = exit_split[1] if len(exit_split) > 1 else ""
+
+    rsi_subject = r"(?:\d+\s*-?\s*(?:period|bar|day)\s+)?rsi(?:\s*\(\s*\d+\s*\))?"
+    rsi_above_pat = rf"{rsi_subject}\s*(?:is\s+|breaks\s+|closes\s+)?(?:above|greater\s+than|over|>=|>)\s*(\d+(?:\.\d+)?)"
+    rsi_below_pat = rf"{rsi_subject}\s*(?:is\s+|drops\s+|falls\s+|pulls?\s*back\s+|closes\s+)?(?:below|under|less\s+than|<=|<|pullback\s+(?:to|under|below))\s*(\d+(?:\.\d+)?)"
+
+    entry_above_m = re.search(rsi_above_pat, entry_text)
+    entry_below_m = re.search(rsi_below_pat, entry_text)
+    if entry_above_m:
+        val = float(max(5.0, min(95.0, float(entry_above_m.group(1)))))
+        rules["rsi_buy_op"] = "ge"
+        rules["rsi_buy_above"] = val
+    elif entry_below_m:
+        val = float(max(5.0, min(90.0, float(entry_below_m.group(1)))))
+        rules["rsi_buy_op"] = "le"
+        rules["rsi_buy_below"] = val
+    else:
+        bare_rsi_m = re.search(r"rsi(?:\s*\(\s*\d+\s*\))?\s*(?:<=|<|at\s+)?(\d{2})\b", entry_text)
+        if bare_rsi_m:
+            rules["rsi_buy_op"] = "le"
+            rules["rsi_buy_below"] = float(max(15, min(70, int(bare_rsi_m.group(1)))))
+
+    if exit_text:
+        exit_below_m = re.search(rsi_below_pat, exit_text)
+        exit_above_m = re.search(rsi_above_pat, exit_text)
+        if exit_below_m:
+            rules["rsi_sell_op"] = "le"
+            rules["rsi_sell_below"] = float(max(5.0, min(90.0, float(exit_below_m.group(1)))))
+        elif exit_above_m:
+            rules["rsi_sell_op"] = "ge"
+            rules["rsi_sell_above"] = float(max(10.0, min(95.0, float(exit_above_m.group(1)))))
+        if re.search(r"(?:close\s+)?(?:falls\s+|drops\s+|closes\s+)?below\s+(?:the\s+)?(?:\d+\s*-?\s*(?:period\s+)?)?ema\b", exit_text):
+            rules["exit_below_ema"] = True
+    elif rules.get("entry_mode") == "keltner_breakout":
+        rules["exit_below_ema"] = True
+
+    sl_atr_m = re.search(r"(?:stop[\s-]*loss|sl)[^\n.;]*?(\d+(?:\.\d+)?)\s*(?:\*|x)\s*atr(?:\s*\(\s*(\d+)\s*\))?", low)
+    if sl_atr_m:
+        rules["stop_type"] = "atr"
+        rules["stop_atr_mult"] = max(0.25, min(10.0, float(sl_atr_m.group(1))))
+        if sl_atr_m.group(2):
+            rules["atr_period"] = max(2, min(100, int(sl_atr_m.group(2))))
 
     sl_m = re.search(r"(?:stop[\s-]*loss|sl)(?:\s*(?:to|at|of))?\s*(\d+(?:\.\d+)?)\s*%", low) or re.search(r"(\d+(?:\.\d+)?)\s*%\s*(?:stop[\s-]*loss|sl)", low)
     if sl_m:
+        rules["stop_type"] = "pct"
         rules["stop_loss_pct"] = max(0.25, min(25.0, float(sl_m.group(1))))
 
     tp_m = re.search(r"(?:take[\s-]*profit|target)(?:\s*(?:to|at|of))?\s*(\d+(?:\.\d+)?)\s*%", low)
     if tp_m:
         rules["take_profit_pct"] = max(0.5, min(100.0, float(tp_m.group(1))))
+
+    # Explicit key=value parameters override heuristic matches deterministically
+    kv = _parse_key_value_params(msg)
+    if "ema_period" in kv:
+        rules["ema_period"] = max(2, min(200, int(kv["ema_period"])))
+    if "atr_period" in kv:
+        rules["atr_period"] = max(2, min(100, int(kv["atr_period"])))
+    if "atr_mult" in kv:
+        rules["atr_mult"] = max(0.25, min(6.0, float(kv["atr_mult"])))
+    if "rsi_period" in kv:
+        rules["rsi_period"] = max(2, min(50, int(kv["rsi_period"])))
+    if "vol_mult" in kv or "vol_spike_mult" in kv:
+        rules["vol_spike_mult"] = float(kv.get("vol_mult", kv.get("vol_spike_mult", rules["vol_spike_mult"])))
+    if "stop_atr_mult" in kv:
+        rules["stop_type"] = "atr"
+        rules["stop_atr_mult"] = max(0.25, min(10.0, float(kv["stop_atr_mult"])))
+    if "stop_loss_pct" in kv:
+        rules["stop_type"] = "pct"
+        rules["stop_loss_pct"] = max(0.25, min(25.0, float(kv["stop_loss_pct"])))
+    if "sma_trend" in kv:
+        rules["sma_trend"] = max(10, min(200, int(kv["sma_trend"])))
+    if "sma_fast" in kv:
+        rules["sma_fast"] = max(2, min(100, int(kv["sma_fast"])))
+    if "breakout_window" in kv:
+        rules["breakout_window"] = max(5, min(100, int(kv["breakout_window"])))
+    if "take_profit_pct" in kv:
+        rules["take_profit_pct"] = max(0.5, min(100.0, float(kv["take_profit_pct"])))
 
     # Update or create roles if committee/hybrid
     if draft["kind"] in ("swarm_preset", "hybrid"):
@@ -372,12 +559,20 @@ def _parse_rules_and_committee_from_text(message: str, base_draft: dict[str, Any
                     )
 
     if base_draft is None:
-        if draft["kind"] == "hybrid":
+        quoted_name = re.search(r'(?:called|named)\s+["\']([^"\']{2,60})["\']', msg, re.I)
+        if quoted_name:
+            clean_qname = quoted_name.group(1).strip()
+            draft["name"] = clean_qname
+            draft["slug"] = _slugify(clean_qname)
+        elif draft["kind"] == "hybrid":
             draft["name"] = "Bull/Bear Momentum & Rule Strategy"
             draft["slug"] = "bull_bear_momentum_custom"
         elif draft["kind"] == "swarm_preset":
             draft["name"] = "Custom Bull/Bear Committee"
             draft["slug"] = "custom_committee"
+        elif rules["entry_mode"] == "keltner_breakout":
+            draft["name"] = f"Keltner({rules['ema_period']}, {rules['atr_mult']}ATR) Momentum"
+            draft["slug"] = f"keltner_{rules['ema_period']}_momentum"
         elif rules["entry_mode"] == "volume_breakout":
             draft["name"] = f"{rules['vol_spike_mult']}x Vol + {rules['breakout_window']}D Breakout"
             draft["slug"] = f"vol_{str(rules['vol_spike_mult']).replace('.', '_')}x_breakout_{rules['breakout_window']}d"

@@ -347,3 +347,66 @@ def test_live_assistant_exposes_all_tools_and_available_tools_prompt(monkeypatch
     assert "Backtest Strategies:" in sys_msg
     assert "Available tools:" in sys_msg
     assert "Catalog:" not in sys_msg
+
+
+def test_keltner_squeeze_momentum_proposal_confirm_and_backtest(monkeypatch, tmp_path):
+    strat_dir, _ = _setup_isolated_workstation(monkeypatch, tmp_path)
+    client = TestClient(main_mod.app)
+
+    keltner_prompt = (
+        'Let\'s test a new swing trading strategy called "Keltner Squeeze Momentum":\n'
+        "- Entry (Long): Close breaks above the upper 20-period Keltner Channel (20 EMA + 1.5 * 20 ATR), "
+        "14-period RSI is above 55, and volume is at least 1.3x the 20-day average volume.\n"
+        "- Exit: Close falls below the 20 EMA or RSI drops below 45.\n"
+        "- Stop-Loss: 2.0 * ATR(14) below entry price.\n"
+        "- Parameters: ema_period=20, atr_period=14, atr_mult=1.5, rsi_period=14, vol_mult=1.3, stop_atr_mult=2.0."
+    )
+    resp = client.post(
+        "/api/chat/send",
+        json={"message": keltner_prompt, "symbol": "RELIANCE.NS", "period": "1y"},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    ps = data["pending_strategy"]
+    assert ps is not None
+    assert ps["status"] == "awaiting_confirmation"
+    assert ps["name"] == "Keltner Squeeze Momentum"
+    assert ps["slug"] == "keltner_squeeze_momentum"
+    assert ps["ast_safe"] is True
+    assert ps["unsupported_indicators"] == []
+
+    p = ps["parameters"]
+    assert p["entry_mode"] == "keltner_breakout"
+    assert p["ema_period"] == 20
+    assert p["atr_period"] == 14
+    assert p["atr_mult"] == 1.5
+    assert p["rsi_period"] == 14
+    assert p["rsi_buy_op"] == "ge"
+    assert p["rsi_buy_above"] == 55.0
+    assert p["rsi_sell_op"] == "le"
+    assert p["rsi_sell_below"] == 45.0
+    assert p["vol_spike_mult"] == 1.3
+    assert p["stop_type"] == "atr"
+    assert p["stop_atr_mult"] == 2.0
+
+    reply_low = data["reply"].lower()
+    assert "mismatch" not in reply_low
+    assert "unsupported" not in reply_low
+    assert "keltner" in reply_low
+    assert "55" in reply_low
+    assert "45" in reply_low
+
+    conf = client.post(
+        "/api/chat/confirm-action",
+        json={"session_id": data["session_id"], "action_type": "register_strategy", "proposal_id": ps["proposal_id"]},
+    )
+    assert conf.status_code == 200
+    assert conf.json()["status"] == "added"
+    assert (strat_dir / "keltner_squeeze_momentum.py").exists()
+
+    bt = client.post(
+        "/api/backtest",
+        json={"strategy": "keltner_squeeze_momentum", "symbol": "RELIANCE.NS", "period": "1y", "capital": 100000, "auto_size": True},
+    )
+    assert bt.status_code == 200
+    assert bt.json()["status"] == "ok"

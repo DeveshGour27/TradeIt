@@ -20,6 +20,7 @@ from src.trading.strategy_builder import (
     BUILTIN_STRATEGIES,
     _parse_rules_and_committee_from_text,
     _slugify,
+    detect_unsupported_indicators,
     get_all_strategy_descriptions,
     load_custom_strategies,
     save_custom_draft,
@@ -33,6 +34,35 @@ from src.chatbot.schemas import OrderProposalModel, StrategyProposalModel
 from src.chatbot.store import _chatbot_override, extract_tickers
 
 
+_OVERRIDABLE_RULE_KEYS = (
+    "entry_mode",
+    "trend_type",
+    "sma_fast",
+    "sma_trend",
+    "ema_period",
+    "atr_period",
+    "atr_mult",
+    "rsi_period",
+    "rsi_buy_op",
+    "rsi_buy_below",
+    "rsi_buy_above",
+    "rsi_sell_op",
+    "rsi_sell_above",
+    "rsi_sell_below",
+    "exit_below_ema",
+    "vol_spike_mult",
+    "breakout_window",
+    "stop_type",
+    "stop_loss_pct",
+    "stop_atr_mult",
+    "take_profit_pct",
+)
+
+
+def _rsi_op_symbol(op: str, fallback: str = "≤") -> str:
+    return {"gt": ">", "ge": "≥", "lt": "<", "le": "≤"}.get(op, fallback)
+
+
 def _build_strategy_proposal(
     message: str,
     existing_draft: dict[str, Any] | None = None,
@@ -41,9 +71,11 @@ def _build_strategy_proposal(
     draft = _parse_rules_and_committee_from_text(message, existing_draft)
     if overrides:
         rules = dict(draft.get("rules") or {})
-        for key in ("entry_mode", "sma_trend", "rsi_buy_below", "vol_spike_mult", "breakout_window", "stop_loss_pct"):
+        for key in _OVERRIDABLE_RULE_KEYS:
             if overrides.get(key) is not None:
                 rules[key] = overrides[key]
+        if overrides.get("vol_mult") is not None and overrides.get("vol_spike_mult") is None:
+            rules["vol_spike_mult"] = overrides["vol_mult"]
         draft["rules"] = rules
         if overrides.get("name"):
             draft["name"] = str(overrides["name"]).strip()
@@ -59,7 +91,7 @@ def _build_strategy_proposal(
     lower = (message or "").lower()
     if validated["slug"] in catalog:
         matching_slug = validated["slug"]
-    elif not existing_draft:
+    elif not existing_draft and "keltner" not in lower and "atr" not in lower and "ema" not in lower:
         if "donchian" in lower or ("breakout" in lower and "2x" not in lower and "volume spike" not in lower):
             matching_slug = "breakout"
         elif "mean reversion" in lower or ("bollinger" in lower and "stop" not in lower):
@@ -68,40 +100,70 @@ def _build_strategy_proposal(
             matching_slug = "momentum"
 
     mode = str(rules.get("entry_mode") or "rsi_trend_pullback")
+    trend_type = str(rules.get("trend_type") or "sma")
     sma = int(rules.get("sma_trend") or 50)
-    rsi = float(rules.get("rsi_buy_below") or 40)
-    vol = float(rules.get("vol_spike_mult") or 2.0)
+    ema_n = int(rules.get("ema_period") or 20)
+    atr_n = int(rules.get("atr_period") or 14)
+    atr_mult = float(rules.get("atr_mult") or 1.5)
+    rsi_n = int(rules.get("rsi_period") or 14)
+    rsi_buy_op = str(rules.get("rsi_buy_op") or "le")
+    rsi_buy_sym = _rsi_op_symbol(rsi_buy_op, "≤")
+    rsi_buy_val = float(rules.get("rsi_buy_above", 55.0) if rsi_buy_op in ("gt", "ge") else rules.get("rsi_buy_below", 40.0))
+    rsi_sell_op = str(rules.get("rsi_sell_op") or "ge")
+    rsi_sell_sym = _rsi_op_symbol(rsi_sell_op, "≥")
+    rsi_sell_val = float(rules.get("rsi_sell_below", 45.0) if rsi_sell_op in ("lt", "le") else rules.get("rsi_sell_above", 65.0))
+    exit_below_ema = bool(rules.get("exit_below_ema", mode == "keltner_breakout"))
+    vol = float(rules.get("vol_spike_mult") or 1.2)
     bw = int(rules.get("breakout_window") or 20)
+    stop_type = str(rules.get("stop_type") or "pct")
     sl = float(rules.get("stop_loss_pct") or 2.0)
+    sl_atr = float(rules.get("stop_atr_mult") or 2.0)
+    unsupported = detect_unsupported_indicators(message)
 
-    if mode == "volume_breakout":
+    if mode == "keltner_breakout":
+        entry_rules = [
+            f"Close > Upper Keltner({ema_n} EMA + {atr_mult:g} × ATR({atr_n}))",
+            f"RSI({rsi_n}) {rsi_buy_sym} {rsi_buy_val:g}",
+            f"Volume >= {vol:g}x 20D avg",
+        ]
+        indicators = [f"EMA({ema_n})", f"ATR({atr_n})", f"Keltner({ema_n},{atr_mult:g})", f"RSI({rsi_n})", "VolumeRatio(20)"]
+    elif mode == "volume_breakout":
         entry_rules = [
             f"Close breaks above {bw}-bar rolling high",
-            f"Volume >= {vol}x 20-bar average volume",
+            f"Volume >= {vol:g}x 20-bar average volume",
             f"Price trades above {sma}-DMA trend filter",
         ]
         indicators = [f"Donchian({bw})", "VolumeRatio(20)", f"SMA({sma})"]
     elif mode == "bollinger_reversion":
         entry_rules = [
-            f"Close <= 20-bar lower Bollinger Band with RSI(14) <= {rsi}",
+            f"Close <= 20-bar lower Bollinger Band with RSI({rsi_n}) {rsi_buy_sym} {rsi_buy_val:g}",
             f"Confirmed above {sma}-DMA baseline",
         ]
-        indicators = ["BollingerBands(20,2)", "RSI(14)", f"SMA({sma})"]
+        indicators = ["BollingerBands(20,2)", f"RSI({rsi_n})", f"SMA({sma})"]
     elif mode == "sma_crossover":
         entry_rules = [
             f"SMA(20) crosses above {sma}-DMA with positive volume expansion",
         ]
         indicators = ["SMA(20)", f"SMA({sma})"]
     else:
+        trend_lbl = f"{ema_n}-EMA" if trend_type == "ema" else f"{sma}-DMA"
         entry_rules = [
-            f"Price closes above {sma}-DMA trend filter",
-            f"RSI(14) pulls back <= {rsi} into oversold zone",
+            f"Price closes above {trend_lbl} trend filter",
+            f"RSI({rsi_n}) {rsi_buy_sym} {rsi_buy_val:g}",
         ]
-        indicators = [f"SMA({sma})", "RSI(14)"]
+        if vol > 1.0:
+            entry_rules.append(f"Volume >= {vol:g}x 20D avg")
+        indicators = [f"EMA({ema_n})" if trend_type == "ema" else f"SMA({sma})", f"RSI({rsi_n})"]
 
+    exit_trend = f"{ema_n}-EMA" if (mode == "keltner_breakout" or exit_below_ema or trend_type == "ema") else f"{sma}-DMA"
+    sl_desc = (
+        f"ATR Stop-Loss: Entry - {sl_atr:g} × ATR({atr_n})"
+        if stop_type == "atr"
+        else f"Hard stop-loss exit at -{sl:.2f}% from entry"
+    )
     exit_rules = [
-        "Exit on momentum exhaustion (RSI(14) >= 68) or close below 20-DMA",
-        f"Hard stop-loss exit at -{sl:.2f}% from entry",
+        f"Close falls below {exit_trend} or RSI({rsi_n}) {rsi_sell_sym} {rsi_sell_val:g}",
+        sl_desc,
     ]
     return StrategyProposalModel(
         proposal_id=f"strat_{uuid.uuid4().hex[:8]}",
@@ -112,6 +174,7 @@ def _build_strategy_proposal(
         exit_rules=exit_rules,
         stop_loss_pct=sl,
         indicators=indicators,
+        unsupported_indicators=unsupported,
         parameters=rules,
         already_in_catalog=bool(matching_slug),
         matching_slug=matching_slug,
@@ -194,12 +257,29 @@ class _DetectAndProposeStrategyTool(BaseTool):
         "properties": {
             "strategy_text": {"type": "string", "description": "Natural language description of the strategy"},
             "name": {"type": "string"},
-            "entry_mode": {"type": "string", "enum": ["rsi_trend_pullback", "volume_breakout", "bollinger_reversion", "sma_crossover"]},
+            "entry_mode": {
+                "type": "string",
+                "enum": ["rsi_trend_pullback", "volume_breakout", "bollinger_reversion", "sma_crossover", "keltner_breakout"],
+            },
+            "trend_type": {"type": "string", "enum": ["sma", "ema"]},
             "sma_trend": {"type": "integer"},
+            "ema_period": {"type": "integer"},
+            "atr_period": {"type": "integer"},
+            "atr_mult": {"type": "number"},
+            "rsi_period": {"type": "integer"},
+            "rsi_buy_op": {"type": "string", "enum": ["lt", "le", "gt", "ge"]},
             "rsi_buy_below": {"type": "number"},
+            "rsi_buy_above": {"type": "number"},
+            "rsi_sell_op": {"type": "string", "enum": ["lt", "le", "gt", "ge"]},
+            "rsi_sell_below": {"type": "number"},
+            "rsi_sell_above": {"type": "number"},
+            "exit_below_ema": {"type": "boolean"},
             "vol_spike_mult": {"type": "number"},
+            "vol_mult": {"type": "number"},
             "breakout_window": {"type": "integer"},
+            "stop_type": {"type": "string", "enum": ["pct", "atr"]},
             "stop_loss_pct": {"type": "number"},
+            "stop_atr_mult": {"type": "number"},
         },
         "required": ["strategy_text"],
     }
@@ -218,6 +298,17 @@ class _DetectAndProposeStrategyTool(BaseTool):
         proposal = _build_strategy_proposal(strategy_text or self.ctx.user_message, existing_draft=existing, overrides=overrides)
         self.ctx.sess["pending_strategy"] = proposal.model_dump()
         self.ctx.add_pill("Prepared strategy proposal")
+        if proposal.unsupported_indicators:
+            instr = (
+                f"Warn the user clearly that these indicators are not natively supported and were approximated: "
+                f"{', '.join(proposal.unsupported_indicators)}. Summarize the rules and ask before registering."
+            )
+        else:
+            instr = (
+                "All requested indicators are natively supported (no engine mismatch). "
+                "Summarize these exact entry, exit, stop-loss, and parameter values concisely and ask the user for confirmation "
+                "before calling register_strategy_to_backtest."
+            )
         return json.dumps({
             "status": "awaiting_confirmation",
             "proposal_id": proposal.proposal_id,
@@ -228,9 +319,11 @@ class _DetectAndProposeStrategyTool(BaseTool):
             "entry_rules": proposal.entry_rules,
             "exit_rules": proposal.exit_rules,
             "stop_loss_pct": proposal.stop_loss_pct,
+            "indicators": proposal.indicators,
+            "unsupported_indicators": proposal.unsupported_indicators,
             "parameters": proposal.parameters,
             "ast_safe": proposal.ast_safe,
-            "instruction": "Summarize these rules concisely and explicitly ask the user for confirmation before calling register_strategy_to_backtest.",
+            "instruction": instr,
         })
 
 

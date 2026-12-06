@@ -103,6 +103,9 @@ else:
 
     sma_fast_n = int((RULE_SPEC or {{}}).get("sma_fast", 20))
     sma_trend_n = int((RULE_SPEC or {{}}).get("sma_trend", 50))
+    ema_n = int((RULE_SPEC or {{}}).get("ema_period", 20))
+    atr_n = int((RULE_SPEC or {{}}).get("atr_period", 14))
+    atr_mult = float((RULE_SPEC or {{}}).get("atr_mult", 1.5))
     brk_n = int((RULE_SPEC or {{}}).get("breakout_window", 20))
     rsi_n = int((RULE_SPEC or {{}}).get("rsi_period", 14))
 
@@ -113,6 +116,12 @@ else:
     rsi = 100.0 - (100.0 / (1.0 + rs))
     sma20 = closes.rolling(sma_fast_n).mean()
     sma50 = closes.rolling(sma_trend_n).mean()
+    ema = closes.ewm(span=ema_n, adjust=False).mean()
+    prev_c = closes.shift(1)
+    tr = pd.concat([(highs - lows), (highs - prev_c).abs(), (lows - prev_c).abs()], axis=1).max(axis=1)
+    atr = tr.rolling(atr_n).mean()
+    kc_up = ema + atr_mult * atr
+    kc_low = ema - atr_mult * atr
     std20 = closes.rolling(20).std()
     bb_up = sma20 + 2.0 * std20
     bb_low = sma20 - 2.0 * std20
@@ -120,9 +129,19 @@ else:
     don_lo = lows.rolling(brk_n).min().shift(1)
     vol_ratio = vols / vols.rolling(20).mean().replace(0, np.nan)
 
+    def _cmp_val(val, op, thr):
+        if op == "gt":
+            return val > thr
+        if op == "ge":
+            return val >= thr
+        if op == "lt":
+            return val < thr
+        return val <= thr
+
     cash = CAPITAL
     pos_qty = 0
     entry_px = 0.0
+    entry_atr = 0.0
     entry_fees = 0.0
     total_fees = 0.0
     trades = []
@@ -140,22 +159,54 @@ else:
 
         if RULE_SPEC:
             mode = str(RULE_SPEC.get("entry_mode", "rsi_trend_pullback"))
-            rsi_buy = float(RULE_SPEC.get("rsi_buy_below", 40.0))
-            rsi_sell = float(RULE_SPEC.get("rsi_sell_above", 65.0))
+            trend_type = str(RULE_SPEC.get("trend_type", "sma"))
+            rsi_buy_op = str(RULE_SPEC.get("rsi_buy_op", "le"))
+            rsi_buy = float(RULE_SPEC.get("rsi_buy_above", 55.0) if rsi_buy_op in ("gt", "ge") else RULE_SPEC.get("rsi_buy_below", 40.0))
+            rsi_sell_op = str(RULE_SPEC.get("rsi_sell_op", "ge"))
+            rsi_sell = float(RULE_SPEC.get("rsi_sell_below", 45.0) if rsi_sell_op in ("lt", "le") else RULE_SPEC.get("rsi_sell_above", 65.0))
+            exit_below_ema = bool(RULE_SPEC.get("exit_below_ema", mode == "keltner_breakout"))
             vol_mult = float(RULE_SPEC.get("vol_spike_mult", 1.2))
+            stop_type = str(RULE_SPEC.get("stop_type", "pct"))
             stop_pct = float(RULE_SPEC.get("stop_loss_pct", 0.0))
+            stop_atr_mult = float(RULE_SPEC.get("stop_atr_mult", 2.0))
             tp_pct = float(RULE_SPEC.get("take_profit_pct", 0.0))
-            if mode == "volume_breakout":
+            if mode == "keltner_breakout":
+                buy_sig = (
+                    pos_qty == 0
+                    and pd.notna(kc_up.iloc[idx])
+                    and pd.notna(rsi.iloc[idx])
+                    and px > kc_up.iloc[idx]
+                    and _cmp_val(rsi.iloc[idx], rsi_buy_op, rsi_buy)
+                    and (pd.isna(vol_ratio.iloc[idx]) or vol_ratio.iloc[idx] >= vol_mult)
+                )
+                sell_sig = pos_qty > 0 and (
+                    (exit_below_ema and pd.notna(ema.iloc[idx]) and px < ema.iloc[idx])
+                    or (pd.notna(rsi.iloc[idx]) and _cmp_val(rsi.iloc[idx], rsi_sell_op, rsi_sell))
+                )
+            elif mode == "volume_breakout":
                 buy_sig = pos_qty == 0 and pd.notna(don_hi.iloc[idx]) and px > don_hi.iloc[idx] and (pd.isna(vol_ratio.iloc[idx]) or vol_ratio.iloc[idx] >= vol_mult)
                 sell_sig = pos_qty > 0 and ((pd.notna(don_lo.iloc[idx]) and px < don_lo.iloc[idx]) or (pd.notna(sma20.iloc[idx]) and px < sma20.iloc[idx]))
             elif mode == "sma_crossover":
                 buy_sig = pos_qty == 0 and pd.notna(sma20.iloc[idx]) and pd.notna(sma50.iloc[idx]) and sma20.iloc[idx] > sma50.iloc[idx] and (pd.isna(vol_ratio.iloc[idx]) or vol_ratio.iloc[idx] >= vol_mult)
                 sell_sig = pos_qty > 0 and pd.notna(sma20.iloc[idx]) and pd.notna(sma50.iloc[idx]) and sma20.iloc[idx] < sma50.iloc[idx]
             else:
-                buy_sig = pos_qty == 0 and pd.notna(sma50.iloc[idx]) and pd.notna(rsi.iloc[idx]) and px > sma50.iloc[idx] and rsi.iloc[idx] <= rsi_buy
-                sell_sig = pos_qty > 0 and ((pd.notna(rsi.iloc[idx]) and rsi.iloc[idx] >= rsi_sell) or (pd.notna(sma50.iloc[idx]) and px < sma50.iloc[idx] * 0.985))
+                trend_s = ema if trend_type == "ema" else sma50
+                buy_sig = (
+                    pos_qty == 0
+                    and pd.notna(trend_s.iloc[idx])
+                    and pd.notna(rsi.iloc[idx])
+                    and px > trend_s.iloc[idx]
+                    and _cmp_val(rsi.iloc[idx], rsi_buy_op, rsi_buy)
+                )
+                sell_sig = pos_qty > 0 and (
+                    (pd.notna(rsi.iloc[idx]) and _cmp_val(rsi.iloc[idx], rsi_sell_op, rsi_sell))
+                    or (pd.notna(trend_s.iloc[idx]) and px < trend_s.iloc[idx] * 0.985)
+                )
             if pos_qty > 0 and entry_px > 0:
-                if stop_pct > 0 and px <= entry_px * (1.0 - stop_pct / 100.0):
+                if stop_type == "atr" and stop_atr_mult > 0 and entry_atr > 0:
+                    if px <= entry_px - stop_atr_mult * entry_atr:
+                        sell_sig = True
+                elif stop_pct > 0 and px <= entry_px * (1.0 - stop_pct / 100.0):
                     sell_sig = True
                 if tp_pct > 0 and px >= entry_px * (1.0 + tp_pct / 100.0):
                     sell_sig = True
@@ -190,6 +241,7 @@ else:
                     cash -= cost
                     pos_qty = order_qty
                     entry_px = exec_px
+                    entry_atr = float(atr.iloc[idx]) if pd.notna(atr.iloc[idx]) else 0.0
                     entry_fees = fb.total
                     total_fees += fb.total
                     trades.append({{"date": date_str, "side": "BUY", "qty": order_qty, "price": round(exec_px, 2), "fees": round(fb.total, 2), "pnl": 0.0}})
@@ -206,6 +258,7 @@ else:
             total_fees += fb.total
             trades.append({{"date": date_str, "side": "SELL", "qty": pos_qty, "price": round(exec_px, 2), "fees": round(fb.total, 2), "pnl": round(pnl, 2)}})
             pos_qty = 0
+            entry_atr = 0.0
             entry_fees = 0.0
 
         eq = cash + pos_qty * px
