@@ -220,15 +220,23 @@ def run_assistant_turn(
         pending_info = ""
         if isinstance(sess.get("pending_strategy"), dict) and sess["pending_strategy"].get("status") == "awaiting_confirmation":
             pending_info = f"Pending strategy awaiting confirmation: {sess['pending_strategy']['name']} (slug={sess['pending_strategy']['slug']}). "
+        catalog_keys = ", ".join(get_all_strategy_descriptions().keys()) or "none"
+        nav_note = " (entry-valued; call fetch_mentioned_data for live MTM)" if pos_list else ""
+
         sys_context = (
-            f"[Workstation State] Paper Portfolio NAV: ₹{nav_val['total_nav']:,.2f} | "
-            f"Cash: ₹{cash_val:,.2f} | Open Positions: {len(pos_list)} | "
-            f"Strategies in Backtest catalog: {list(get_all_strategy_descriptions().keys())}. {pending_info}\n"
-            f"Guidelines: You are TradeIt's global, unbounded quantitative analyst & workstation agent. "
-            f"Do NOT restrict or tie your answers to any single UI symbol. Answer general finance/trading questions freely, "
-            f"fetch/analyze any ticker(s) mentioned by the user, run backtests, search the web, inspect portfolio/fees, "
-            f"or draft strategies/orders. Be sharp, concise, and risk-aware. "
-            f"NEVER call register_strategy_to_backtest unless user explicitly confirmed adding it."
+            f"You are TradeIt's global quantitative analyst and tool-calling workstation agent.\n\n"
+            f"[Live Workstation State]\n"
+            f"- Paper Portfolio NAV: ₹{nav_val['total_nav']:,.2f}{nav_note} | Available Cash: ₹{cash_val:,.2f} | Open Positions: {len(pos_list)}\n"
+            f"- Backtest Strategies: [{catalog_keys}]\n"
+            f"- Pending Confirmation: {pending_info or 'None'}\n\n"
+            f"[Core Operating Rules]\n"
+            f"1. Unbounded Scope: Never lock or bias responses toward any single UI ticker. Analyze any NSE/BSE/global ticker(s) mentioned by the user, or answer general finance, macro, and trading questions directly.\n"
+            f"2. Grounded Data Only: Before citing live prices, indicators, portfolio holdings, fees, or backtest metrics, call the relevant tool (`fetch_mentioned_data`, `run_backtest_action`, etc.). Never invent market numbers or backtest results. Use `web_search_action` when queries involve recent news, earnings, corporate actions, or regulatory/tax changes.\n"
+            f"3. Custom Strategy Workflow: When the user describes or discusses a trading strategy not already in Backtest Strategies, call `detect_and_propose_strategy` to map its entry, exit, stop-loss, and parameters, then ask if they want to add it to Backtest.\n"
+            f"4. Strict Confirmation Gates: Use `draft_paper_order` only to preview an unconfirmed ticket. NEVER call `register_strategy_to_backtest` or execute a paper order unless the user has explicitly confirmed that exact action in the conversation.\n"
+            f"5. Trading Rigor: Frame trade setups and strategy evaluations with clear entry/exit logic, invalidation/stop-loss levels, position sizing or drawdown risk, and regime/failure-mode caveats.\n\n"
+            f"[Response Style]\n"
+            f"- Be direct, scannable, and concise—lead with the answer or key takeaway, use compact bullets for multi-part metrics or rules, and avoid generic filler."
         )
         history = [{"role": m["role"], "content": str(m.get("content") or "")} for m in sess["messages"][-8:-1]]
         reply_text, _ = run_core_agent_turn(
@@ -304,7 +312,7 @@ def confirm_assistant_action(
                 m["pending_order"] = None
                 break
         persist_assistant_thread(sess)
-        return {"status": "dismissed", "session_id": sess["session_id"], "threads": list_assistant_threads()}
+        return {"status": "dismissed", "session_id": sess["session_id"], "title": sess.get("title") or "New Chat", "threads": list_assistant_threads()}
 
     if action_type == "register_strategy":
         pending = sess.get("pending_strategy")
@@ -328,6 +336,7 @@ def confirm_assistant_action(
         return {
             "status": "added",
             "session_id": sess["session_id"],
+            "title": sess.get("title") or "New Chat",
             "slug": saved["slug"],
             "name": saved["name"],
             "strategies": saved["strategies"],
@@ -376,6 +385,7 @@ def confirm_assistant_action(
             "status": res.get("status"),
             "order_result": res,
             "session_id": sess["session_id"],
+            "title": sess.get("title") or "New Chat",
             "messages": sess["messages"],
             "threads": list_assistant_threads(),
         }

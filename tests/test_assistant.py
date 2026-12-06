@@ -127,12 +127,13 @@ def test_unified_sidebar_html_and_sqlite_thread_lifecycle(monkeypatch, tmp_path)
     assert gen_res.status_code == 200
     assert "^NSEI" not in gen_res.json()["reply"]
 
-    # Create fresh chat session via New Chat button endpoint
+    # Create fresh chat session via New Chat button endpoint -> starts as "New Chat" with zero manual naming prompt
     t_res = client.post("/api/chat/threads", json={"symbol": "INFY.NS", "period": "6mo"})
     assert t_res.status_code == 200
+    assert t_res.json()["title"] == "New Chat"
     sid = t_res.json()["session_id"]
 
-    # Send message -> should fetch mentioned INFY.NS & TCS.NS + portfolio NAV and persist in SQLite
+    # First user message -> auto-generates context title once & updates Recent Chats immediately
     msg_res = client.post(
         "/api/chat/send",
         json={
@@ -144,24 +145,38 @@ def test_unified_sidebar_html_and_sqlite_thread_lifecycle(monkeypatch, tmp_path)
     )
     assert msg_res.status_code == 200
     body = msg_res.json()
+    assert body["title"] == "INFY.NS vs TCS.NS"
     assert "INFY.NS" in body["reply"]
     assert "TCS.NS" in body["reply"]
     assert "Fetched market data" in body["tool_pills"]
+
+    # Follow-up message must NOT overwrite the auto-generated title from message 1
+    msg2_res = client.post(
+        "/api/chat/send",
+        json={"session_id": sid, "message": "Check RELIANCE.NS fundamentals too"},
+    )
+    assert msg2_res.status_code == 200
+    assert msg2_res.json()["title"] == "INFY.NS vs TCS.NS"
 
     # Re-open from SQLite threads list
     list_res = client.get("/api/chat/threads")
     assert list_res.status_code == 200
     threads = list_res.json()["threads"]
-    assert any(t["session_id"] == sid for t in threads)
+    matched = next((t for t in threads if t["session_id"] == sid), None)
+    assert matched is not None
+    assert matched["title"] == "INFY.NS vs TCS.NS"
 
     reopened = client.get(f"/api/chat/threads/{sid}")
     assert reopened.status_code == 200
-    assert len(reopened.json()["messages"]) == 2
+    assert len(reopened.json()["messages"]) == 4
 
-    # Rename & Delete thread
+    # Manual Rename & verify subsequent messages do not overwrite manual title
     ren = client.patch(f"/api/chat/threads/{sid}", json={"title": "INFY vs TCS Study"})
     assert ren.status_code == 200
     assert ren.json()["title"] == "INFY vs TCS Study"
+    msg3_res = client.post("/api/chat/send", json={"session_id": sid, "message": "What about my cash?"})
+    assert msg3_res.status_code == 200
+    assert msg3_res.json()["title"] == "INFY vs TCS Study"
 
     dele = client.delete(f"/api/chat/threads/{sid}")
     assert dele.status_code == 200
@@ -286,3 +301,49 @@ def test_verbal_explicit_confirmation_adds_strategy(monkeypatch, tmp_path):
     assert "Added to Backtest" in cdata["tool_pills"]
     assert any(a.get("type") == "select_strategy" and a.get("slug") == slug for a in cdata["ui_actions"])
     assert (strat_dir / f"{slug}.py").exists()
+
+
+def test_live_assistant_exposes_all_tools_and_available_tools_prompt(monkeypatch, tmp_path):
+    _, runs_dir = _setup_isolated_workstation(monkeypatch, tmp_path)
+    from src.agent import loop as loop_mod
+    from src.core.state import RunStateStore as CoreRunStateStore
+
+    monkeypatch.setattr(loop_mod, "RunStateStore", lambda: CoreRunStateStore(runs_dir=str(runs_dir)))
+
+    captured: list[tuple[list[dict] | None, list[dict]]] = []
+
+    class _FakeLiveGw:
+        providers = [type("P", (), {"api_key": "test-key"})()]
+
+        def stream_chat(self, messages, tools=None, **kw):
+            captured.append((tools, messages))
+            return {
+                "choices": [{"message": {"content": "Ready to assist.", "tool_calls": []}}],
+                "model": "live-test-model",
+                "usage": {"total_tokens": 12, "prompt_tokens": 8, "completion_tokens": 4},
+            }
+
+    monkeypatch.setattr(asst_mod, "FreeTierGateway", lambda: _FakeLiveGw())
+    client = TestClient(main_mod.app)
+    resp = client.post("/api/chat/send", json={"message": "What can you do?"})
+    assert resp.status_code == 200
+    assert resp.json()["reply"] == "Ready to assist."
+    assert len(captured) == 1
+    tools_sent, msgs_sent = captured[0]
+    tool_names = {t["function"]["name"] for t in (tools_sent or [])}
+    for expected in (
+        "list_backtest_strategies",
+        "detect_and_propose_strategy",
+        "register_strategy_to_backtest",
+        "run_backtest_action",
+        "fetch_mentioned_data",
+        "web_search_action",
+        "draft_paper_order",
+        "switch_workstation_view",
+        "swarm",
+    ):
+        assert expected in tool_names
+    sys_msg = msgs_sent[0]["content"]
+    assert "Backtest Strategies:" in sys_msg
+    assert "Available tools:" in sys_msg
+    assert "Catalog:" not in sys_msg

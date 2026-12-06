@@ -3069,7 +3069,7 @@
       });
       if (res.messages) {
         const titleEl = document.getElementById("assistant-thread-title");
-        renderAssistantMessages(res.messages, titleEl?.textContent || "New Chat");
+        renderAssistantMessages(res.messages, res.title || titleEl?.textContent || "New Chat");
       }
       if (res.threads) renderSidebarRecentThreads(res.threads);
       if (res.status === "added") {

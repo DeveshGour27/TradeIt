@@ -30,8 +30,9 @@ def prepare_catalog(catalog: ToolCatalog) -> ToolCatalog:
         catalog.register(LoadToolsTool(catalog))
     catalog.reset_exposure()
     real_tools = [n for n in catalog.tool_names if n != "load_tools"]
-    if len(real_tools) <= 7:
-        # Small role-scoped or targeted catalogs fit in token budget directly; preload all to avoid load_tools loops
+    has_cli_core = any(n in catalog.tool_names for n in ALWAYS_LOADED)
+    if len(real_tools) <= 7 or (not has_cli_core and len(real_tools) <= 10):
+        # Targeted agent/role catalogs fit in token budget directly; preload all to avoid load_tools hops
         for n in real_tools:
             catalog._loaded.add(n)
         catalog._loaded.discard("load_tools")

@@ -30,7 +30,7 @@ from src.workstation.backtest_builder import _build_sandbox_backtest_code, _exec
 from src.workstation.market_service import _latest_cached_prices, fetch_market_payload
 from src.workstation.utils import _ws_override, inspect_run_dir
 from src.chatbot.schemas import OrderProposalModel, StrategyProposalModel
-from src.chatbot.store import _chatbot_override
+from src.chatbot.store import _chatbot_override, extract_tickers
 
 
 def _build_strategy_proposal(
@@ -145,24 +145,7 @@ def _is_explicit_order_confirmation(message: str) -> bool:
     )
 
 
-def _extract_tickers(message: str, default_sym: str = "") -> list[str]:
-    candidates = re.findall(r"\b([A-Z]{2,12}(?:\.NS|\.BO)?|\^[A-Z]{3,10}|[0-9]{6}\.BO)\b", message or "")
-    ignore = {
-        "NSE", "BSE", "RSI", "SMA", "DMA", "EMA", "MACD", "NAV", "MTM", "INR", "USD",
-        "BUY", "SELL", "HOLD", "STOP", "LOSS", "AST", "JSON", "API", "SQL", "PE", "PB", "ROE",
-        "AI", "PM", "LLM", "PDF", "CSV", "ETF", "SEBI", "RBI", "GDP", "IPO", "FII", "DII",
-        "OK", "US", "UK", "IT", "CEO", "CFO", "FY", "YOY", "QOQ", "ATR", "ADX", "CNC", "MIS",
-    }
-    found: list[str] = []
-    for raw in candidates:
-        if raw in ignore:
-            continue
-        norm = normalize_ticker(raw)
-        if norm and norm not in found:
-            found.append(norm)
-    if not found and default_sym:
-        found.append(normalize_ticker(default_sym))
-    return found[:3]
+_extract_tickers = extract_tickers
 
 
 @dataclass
