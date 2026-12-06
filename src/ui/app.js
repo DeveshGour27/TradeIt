@@ -631,12 +631,14 @@
       document.getElementById("g-dep-label").textContent = `${deployedPct.toFixed(1)}%`;
       document.getElementById("g-dep-fill").style.width = `${deployedPct.toFixed(1)}%`;
 
-      const navSeries = [
-        Number(p.initial_capital || 1000000),
-        Number(p.peak_nav || p.total_nav || 1000000),
-        Number(p.total_nav || 1000000),
-      ];
-      renderSparklineChart("returns", "return-sparkline", navSeries, pnlNum >= 0 ? "#22C55E" : "#EF4444");
+      if ([p.initial_capital, p.peak_nav, p.total_nav].every((v) => Number.isFinite(Number(v)))) {
+        const navSeries = [
+          Number(p.initial_capital),
+          Number(p.peak_nav),
+          Number(p.total_nav),
+        ];
+        renderSparklineChart("returns", "return-sparkline", navSeries, pnlNum >= 0 ? "#22C55E" : "#EF4444");
+      }
       renderAllocationDonut(p);
 
       renderPositionsTable(p.positions || []);
@@ -2057,6 +2059,8 @@
     document.getElementById("reset-impact-positions").textContent = "...";
     document.getElementById("reset-impact-trades").textContent = "...";
     document.getElementById("reset-impact-runs").textContent = "...";
+    const resCashEl = document.getElementById("reset-impact-restored");
+    if (resCashEl) resCashEl.textContent = "...";
     setResetModalOpen(true);
 
     try {
@@ -2064,10 +2068,12 @@
       document.getElementById("reset-impact-positions").textContent = `${summary.open_positions ?? 0} active`;
       document.getElementById("reset-impact-trades").textContent = `${summary.trade_count ?? 0} fills`;
       document.getElementById("reset-impact-runs").textContent = `${summary.saved_runs ?? 0} dirs`;
+      if (resCashEl) resCashEl.textContent = M.formatNumber(summary.restored_capital, "inr");
     } catch {
       document.getElementById("reset-impact-positions").textContent = "--";
       document.getElementById("reset-impact-trades").textContent = "--";
       document.getElementById("reset-impact-runs").textContent = "--";
+      if (resCashEl) resCashEl.textContent = "--";
     }
   }
 

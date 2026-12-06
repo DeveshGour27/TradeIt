@@ -1,0 +1,383 @@
+"""Workstation chatbot orchestration composing core `src.agent` with TradeIt tools."""
+from __future__ import annotations
+
+import json
+import re
+import time
+from typing import Any, Literal
+
+from src.agent import run_agent_turn as run_core_agent_turn
+from src.core.grounding import verify_report
+from src.providers.gateway import FreeTierGateway
+from src.trading.paper_engine import PaperEngine
+from src.trading.strategy_builder import (
+    BUILTIN_STRATEGIES,
+    _analyze_run_deterministically,
+    get_all_strategy_descriptions,
+    load_custom_strategies,
+    save_custom_draft,
+)
+from src.trading.ticker import normalize as normalize_ticker
+from src.chatbot.store import (
+    _chatbot_override,
+    get_assistant_thread,
+    get_or_create_assistant_thread,
+    list_assistant_threads,
+    persist_assistant_thread,
+)
+from src.chatbot.tools import (
+    _DetectAndProposeStrategyTool,
+    _DraftPaperOrderTool,
+    _FetchMentionedDataTool,
+    _ListBacktestStrategiesTool,
+    _RegisterStrategyTool,
+    _RunBacktestActionTool,
+    _TurnContext,
+    _WebSearchActionTool,
+    _build_assistant_catalog,
+    _extract_tickers,
+    _is_explicit_order_confirmation,
+    _is_explicit_strategy_confirmation,
+)
+
+
+def _deterministic_fallback_turn(ctx: _TurnContext) -> str:
+    msg = ctx.user_message
+    low = msg.lower()
+    pending_strat = ctx.sess.get("pending_strategy")
+    pending_ord = ctx.sess.get("pending_order")
+
+    # 1. Explicit strategy confirmation
+    if ctx.explicit_strategy_confirm and isinstance(pending_strat, dict) and pending_strat.get("status") == "awaiting_confirmation":
+        res = json.loads(_RegisterStrategyTool(ctx).execute(confirmed=True))
+        if res.get("status") == "added":
+            return (
+                f"**Strategy Added:** Registered **{res['name']}** (`{res['slug']}`) to your Backtest dropdown catalog "
+                f"and pre-selected it in Strategy Time-Machine."
+            )
+        return f"Could not add strategy: {res.get('error', 'unknown error')}"
+
+    # 2. Explicit order confirmation
+    if ctx.explicit_order_confirm and isinstance(pending_ord, dict) and pending_ord.get("status") == "awaiting_confirmation":
+        return (
+            f"Click **Confirm Order** on the {pending_ord['side']} {pending_ord['qty']} {pending_ord['symbol']} "
+            f"ticket card below to submit to the Paper Engine."
+        )
+
+    # 2b. List strategies in Backtest catalog
+    if re.search(r"\b(list|show|what|which|available)\b.*\b(strateg\w*|catalog|dropdown)\b", low):
+        cat_res = json.loads(_ListBacktestStrategiesTool(ctx).execute())
+        lines = ["### Strategies in Backtest Catalog"]
+        for s in cat_res.get("strategies") or []:
+            tag = "Custom" if s.get("custom") else "Built-in"
+            lines.append(f"- `{s.get('slug')}` ({tag}) — {s.get('description')}")
+        return "\n".join(lines)
+
+    # 3. Run backtest intent
+    if re.search(r"\b(backtest|test that|test it|run.*time[- ]?machine)\b", low):
+        syms = _extract_tickers(msg, ctx.active_symbol)
+        per_m = re.search(r"\b(3mo|6mo|1y|2y|1\s*year|2\s*year|6\s*month)\b", low)
+        period = "1y"
+        if per_m:
+            raw_p = per_m.group(1)
+            period = "2y" if "2" in raw_p else "6mo" if "6" in raw_p else "3mo" if "3" in raw_p else "1y"
+        strat = "pending_draft" if isinstance(pending_strat, dict) else "momentum"
+        for k in BUILTIN_STRATEGIES:
+            if k.replace("_", " ") in low or k in low:
+                strat = k
+        bt_res = json.loads(_RunBacktestActionTool(ctx).execute(strategy=strat, symbol=syms[0], period=period))
+        if ctx.last_run_detail:
+            txt, _ = _analyze_run_deterministically(msg, ctx.last_run_detail)
+            return txt + f"\n\nRun ID: `{bt_res.get('run_id')}`"
+
+    # 4. Strategy description / proposal (NEVER saves without confirmation)
+    if re.search(r"\b(create|draft|propose|make|strategy|rsi|sma|dma|breakout|bollinger|stop[- ]?loss|volume spike)\b", low):
+        res = json.loads(_DetectAndProposeStrategyTool(ctx).execute(strategy_text=msg))
+        if res.get("already_in_catalog") and res.get("matching_slug"):
+            return (
+                f"An equivalent strategy (`{res['matching_slug']}`) already exists in your Backtest catalog. "
+                f"You can still customize parameters or click **Add to Backtest** below to save a custom variant."
+            )
+        return (
+            f"### Proposed Strategy: {res['name']}\n"
+            f"- **Entry:** {'; '.join(res['entry_rules'])}\n"
+            f"- **Exit:** {'; '.join(res['exit_rules'])}\n"
+            f"- **Stop-Loss:** {res['stop_loss_pct']}%\n"
+            f"- **Parameters:** SMA {res['parameters'].get('sma_trend')}, RSI <= {res['parameters'].get('rsi_buy_below')}, "
+            f"Vol >= {res['parameters'].get('vol_spike_mult')}x\n\n"
+            f"This strategy isn't in your Backtest catalog yet. Would you like me to add it to your Backtest strategy dropdown?"
+        )
+
+    # 5. Paper order draft
+    ord_m = re.search(r"\b(buy|sell)\s+(\d+)\s+(?:shares\s+of\s+)?([A-Za-z0-9.\^]+)", msg, re.I)
+    if ord_m:
+        draft_res = json.loads(
+            _DraftPaperOrderTool(ctx).execute(symbol=ord_m.group(3), side=ord_m.group(1).upper(), qty=int(ord_m.group(2)))
+        )
+        pr = draft_res.get("proposal", {})
+        return (
+            f"### Drafted Paper {pr.get('side')} Order (Unconfirmed)\n"
+            f"- **Instrument:** {pr.get('qty')} × **{pr.get('symbol')}** @ ₹{pr.get('price', 0):.2f} ({pr.get('product')})\n"
+            f"- **Turnover:** ₹{pr.get('turnover', 0):,.2f} · **Est. 2026 Fees + Slippage:** ₹{pr.get('total_fees', 0):,.2f}\n"
+            f"- **Net Cash Impact:** ₹{pr.get('net_cash_impact', 0):,.2f}\n\n"
+            f"Confirm below before placing this simulated fill."
+        )
+
+    # 6. Web search for news / macro
+    if re.search(r"\b(news|earnings|headline|why did|rbi|fed|sebi|budget|catalyst|today|latest)\b", low):
+        raw = json.loads(_WebSearchActionTool(ctx).execute(query=msg, max_results=4))
+        if isinstance(raw, list) and raw:
+            lines = [f"- **{r.get('title')}** — {str(r.get('snippet') or '')[:140]}" for r in raw[:4]]
+            return "### Live Web Research\n" + "\n".join(lines)
+
+    # 7. Fetch mentioned stock / portfolio data & deliver unbounded trading/general summary
+    syms = _extract_tickers(msg)
+    wants_portfolio = bool(
+        re.search(r"\b(portfolio|cash|nav|position|holding|drawdown|risk|audit|fee|ledger|exposure)\b", low)
+    )
+    if syms or wants_portfolio:
+        fetched = json.loads(
+            _FetchMentionedDataTool(ctx).execute(
+                symbols=syms,
+                include_portfolio=True,
+                include_audit_log="audit" in low or "fee" in low,
+            )
+        )
+        parts: list[str] = []
+        for sym, mkt in (fetched.get("market") or {}).items():
+            summ = mkt.get("summary") or {}
+            if summ.get("last_close") is not None:
+                parts.append(
+                    f"**{sym}** sits at **₹{summ['last_close']}** (`{summ.get('day_change_pct', 0):+.2f}%` 1D) "
+                    f"with RSI(14) `{summ.get('latest_rsi14', '--')}` and period range "
+                    f"`₹{summ.get('period_low', '--')} – ₹{summ.get('period_high', '--')}`."
+                )
+        port = fetched.get("portfolio") or {}
+        if port:
+            pos_names = ", ".join(f"{p['symbol']} ({p['qty']})" for p in (port.get("positions") or [])) or "None"
+            parts.append(
+                f"**Paper Portfolio:** NAV ₹{port.get('nav', {}).get('total_nav', 0):,.2f} · "
+                f"Cash ₹{port.get('cash', 0):,.2f} · Positions: {pos_names} · Halted: {port.get('halted')}."
+            )
+        if parts:
+            return "\n\n".join(parts)
+
+    return (
+        "I'm your global TradeIt workstation assistant — not bound to any single ticker. "
+        "Ask about any NSE/BSE/global stock, compare multiple tickers, check your paper portfolio or statutory fees, "
+        "search live market news, run sandboxed backtests, or draft a custom rule strategy."
+    )
+
+
+def run_assistant_turn(
+    *,
+    session_id: str | None,
+    message: str,
+    symbol: str = "",
+    period: str = "6mo",
+) -> dict[str, Any]:
+    """Execute one full multi-tool turn in the unified Agentic Workstation Chatbot."""
+    sess = get_or_create_assistant_thread(session_id, symbol=symbol or "RELIANCE.NS", period=period)
+    if symbol:
+        sess["symbol"] = normalize_ticker(symbol)
+    sess["period"] = period or sess.get("period") or "6mo"
+    clean_msg = (message or "").strip()
+    if not clean_msg:
+        raise ValueError("Empty chat message")
+
+    ctx = _TurnContext(
+        sess=sess,
+        user_message=clean_msg,
+        active_symbol=sess["symbol"],
+        active_period=sess["period"],
+        explicit_strategy_confirm=_is_explicit_strategy_confirmation(clean_msg),
+        explicit_order_confirm=_is_explicit_order_confirmation(clean_msg),
+    )
+
+    sess["messages"].append({"role": "user", "content": clean_msg, "ts": time.time()})
+    catalog = _build_assistant_catalog(ctx)
+
+    gw_cls = _chatbot_override("FreeTierGateway", FreeTierGateway)
+    pe_cls = _chatbot_override("PaperEngine", PaperEngine)
+    gw = gw_cls()
+
+    is_explicit_pending_confirm = (
+        (ctx.explicit_strategy_confirm and isinstance(sess.get("pending_strategy"), dict))
+        or (ctx.explicit_order_confirm and isinstance(sess.get("pending_order"), dict))
+    )
+
+    if is_explicit_pending_confirm:
+        reply_text = _deterministic_fallback_turn(ctx)
+    else:
+        pe = pe_cls()
+        try:
+            pos_list = pe.get_positions()
+            cash_val = pe.get_cash()
+            nav_val = pe.get_nav({p["symbol"]: p["avg_price"] for p in pos_list})
+        finally:
+            pe.conn.close()
+
+        pending_info = ""
+        if isinstance(sess.get("pending_strategy"), dict) and sess["pending_strategy"].get("status") == "awaiting_confirmation":
+            pending_info = f"Pending strategy awaiting confirmation: {sess['pending_strategy']['name']} (slug={sess['pending_strategy']['slug']}). "
+        sys_context = (
+            f"[Workstation State] Paper Portfolio NAV: ₹{nav_val['total_nav']:,.2f} | "
+            f"Cash: ₹{cash_val:,.2f} | Open Positions: {len(pos_list)} | "
+            f"Strategies in Backtest catalog: {list(get_all_strategy_descriptions().keys())}. {pending_info}\n"
+            f"Guidelines: You are TradeIt's global, unbounded quantitative analyst & workstation agent. "
+            f"Do NOT restrict or tie your answers to any single UI symbol. Answer general finance/trading questions freely, "
+            f"fetch/analyze any ticker(s) mentioned by the user, run backtests, search the web, inspect portfolio/fees, "
+            f"or draft strategies/orders. Be sharp, concise, and risk-aware. "
+            f"NEVER call register_strategy_to_backtest unless user explicitly confirmed adding it."
+        )
+        history = [{"role": m["role"], "content": str(m.get("content") or "")} for m in sess["messages"][-8:-1]]
+        reply_text, _ = run_core_agent_turn(
+            catalog=catalog,
+            gateway=gw,
+            user_message=clean_msg,
+            history=history,
+            system_prompt=sys_context,
+            session_id=sess["session_id"],
+            max_iterations=6,
+            fallback_fn=lambda: _deterministic_fallback_turn(ctx),
+        )
+
+    grounding: dict[str, Any] = {"verified": True, "matched": 0, "total": 0}
+    if ctx.last_run_detail:
+        grounding = verify_report(reply_text, {"metrics": ctx.last_run_detail.get("metrics", {})})
+
+    pending_strat_for_msg = (
+        sess["pending_strategy"]
+        if isinstance(sess.get("pending_strategy"), dict) and sess["pending_strategy"].get("status") == "awaiting_confirmation"
+        else None
+    )
+    pending_ord_for_msg = (
+        sess["pending_order"]
+        if isinstance(sess.get("pending_order"), dict) and sess["pending_order"].get("status") == "awaiting_confirmation"
+        else None
+    )
+
+    sess["messages"].append({
+        "role": "assistant",
+        "content": reply_text,
+        "tool_pills": ctx.tool_pills,
+        "pending_strategy": pending_strat_for_msg,
+        "pending_order": pending_ord_for_msg,
+        "grounding": grounding,
+        "ts": time.time(),
+    })
+    persist_assistant_thread(sess)
+
+    return {
+        "session_id": sess["session_id"],
+        "title": sess["title"],
+        "reply": reply_text,
+        "tool_pills": ctx.tool_pills,
+        "pending_strategy": pending_strat_for_msg,
+        "pending_order": pending_ord_for_msg,
+        "ui_actions": ctx.ui_actions,
+        "grounding": grounding,
+        "messages": sess["messages"],
+        "threads": list_assistant_threads(),
+    }
+
+
+def confirm_assistant_action(
+    *,
+    session_id: str,
+    action_type: Literal["register_strategy", "execute_order", "dismiss_proposal"],
+    proposal_id: str = "",
+) -> dict[str, Any]:
+    """Commit a confirmation-gated pending strategy registration or paper order (never auto-runs)."""
+    sess = get_assistant_thread(session_id)
+    if not sess:
+        raise ValueError(f"Chat session '{session_id}' not found")
+
+    if action_type == "dismiss_proposal":
+        if isinstance(sess.get("pending_strategy"), dict):
+            sess["pending_strategy"]["status"] = "dismissed"
+        if isinstance(sess.get("pending_order"), dict):
+            sess["pending_order"]["status"] = "dismissed"
+        for m in reversed(sess["messages"]):
+            if m.get("role") == "assistant":
+                m["pending_strategy"] = None
+                m["pending_order"] = None
+                break
+        persist_assistant_thread(sess)
+        return {"status": "dismissed", "session_id": sess["session_id"], "threads": list_assistant_threads()}
+
+    if action_type == "register_strategy":
+        pending = sess.get("pending_strategy")
+        if not isinstance(pending, dict) or not pending.get("draft"):
+            raise ValueError("No pending strategy proposal to register")
+        if proposal_id and pending.get("proposal_id") != proposal_id:
+            raise ValueError("Proposal ID mismatch")
+        saved = save_custom_draft(pending["draft"])
+        pending["status"] = "added"
+        sess["pending_strategy"] = pending
+        for m in sess["messages"]:
+            if isinstance(m.get("pending_strategy"), dict) and m["pending_strategy"].get("proposal_id") == pending.get("proposal_id"):
+                m["pending_strategy"] = None
+        sess["messages"].append({
+            "role": "assistant",
+            "content": f"**Confirmed & Registered:** `{saved['slug']}` (**{saved['name']}**) is now active in the Backtest strategy dropdown.",
+            "tool_pills": ["Added to Backtest"],
+            "ts": time.time(),
+        })
+        persist_assistant_thread(sess)
+        return {
+            "status": "added",
+            "session_id": sess["session_id"],
+            "slug": saved["slug"],
+            "name": saved["name"],
+            "strategies": saved["strategies"],
+            "custom_strategies": load_custom_strategies(),
+            "messages": sess["messages"],
+            "threads": list_assistant_threads(),
+        }
+
+    if action_type == "execute_order":
+        pending = sess.get("pending_order")
+        if not isinstance(pending, dict):
+            raise ValueError("No pending paper order proposal to execute")
+        if proposal_id and pending.get("proposal_id") != proposal_id:
+            raise ValueError("Order proposal ID mismatch")
+        pe_cls = _chatbot_override("PaperEngine", PaperEngine)
+        pe = pe_cls()
+        try:
+            res = pe.place_order(
+                pending["symbol"],
+                pending["side"],
+                int(pending["qty"]),
+                float(pending["price"]),
+                product=pending.get("product", "DELIVERY"),
+            )
+        finally:
+            pe.conn.close()
+        pending["status"] = "executed" if res.get("status") == "filled" else "dismissed"
+        sess["pending_order"] = pending
+        for m in sess["messages"]:
+            if isinstance(m.get("pending_order"), dict) and m["pending_order"].get("proposal_id") == pending.get("proposal_id"):
+                m["pending_order"] = None
+        summary = (
+            f"**Order Filled:** {res.get('side')} {res.get('qty')} {res.get('symbol')} @ ₹{res.get('exec_price', 0):.2f} "
+            f"(Fees ₹{res.get('total_fees', 0):.2f} · Cash ₹{res.get('cash', 0):,.2f})."
+            if res.get("status") == "filled"
+            else f"**Order Rejected:** {res.get('reason', 'Risk check failed')}"
+        )
+        sess["messages"].append({
+            "role": "assistant",
+            "content": summary,
+            "tool_pills": ["Executed paper order"] if res.get("status") == "filled" else ["Order rejected"],
+            "ts": time.time(),
+        })
+        persist_assistant_thread(sess)
+        return {
+            "status": res.get("status"),
+            "order_result": res,
+            "session_id": sess["session_id"],
+            "messages": sess["messages"],
+            "threads": list_assistant_threads(),
+        }
+
+    raise ValueError(f"Unsupported action_type '{action_type}'")

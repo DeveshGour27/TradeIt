@@ -16,15 +16,18 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from src.agent.loop import AgentLoop
-from src.api_workstation import evaluate_chat_grounding, router as workstation_router
+from src.chatbot import router as chatbot_router
 from src.cli import build_catalog
 from src.providers.gateway import FreeTierGateway
 from src.trading.paper_engine import PaperEngine
+from src.workstation import router as workstation_router
+from src.workstation.utils import evaluate_chat_grounding
 
 UI_DIR = Path(__file__).resolve().parent / "ui"
 
 app = FastAPI(title="TradeIt")
 app.include_router(workstation_router)
+app.include_router(chatbot_router)
 
 if UI_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(UI_DIR)), name="static")

@@ -7,10 +7,10 @@ from datetime import date, timedelta
 from fastapi.testclient import TestClient
 
 from src import api_workstation as ws_mod
+from src import chatbot as asst_mod
 from src import main as main_mod
 from src.swarm import runtime as swarm_rt
 from src.tools import backtest as bt_mod
-from src.trading import assistant as asst_mod
 from src.trading import paper_engine as pe_mod
 from src.trading import strategy_builder as sb_mod
 
