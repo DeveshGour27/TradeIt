@@ -19,6 +19,10 @@ def test_ui_root_and_static_assets():
     for asset in ("/static/styles.css", "/static/motion.js", "/static/charts.js", "/static/app.js"):
         r = client.get(asset)
         assert r.status_code == 200, asset
+        if asset == "/static/app.js":
+            assert "renderHeldPositionsStrip" in r.text
+            assert "No held positions yet" in r.text
+            assert 'api("/api/watchlist' not in r.text
 
 
 def test_market_watchlist_and_fee_preview():
@@ -82,6 +86,18 @@ def test_portfolio_order_halt_resume_and_ledger(monkeypatch):
     resume_res = client.post("/resume")
     assert resume_res.status_code == 200
     assert resume_res.json()["status"] == "resumed"
+
+    after_buy = client.get("/api/portfolio").json()
+    assert [p["symbol"] for p in after_buy["positions"]] == ["TCS.NS"]
+    assert after_buy["positions"][0]["qty"] == 5
+
+    sell_res = client.post("/api/paper-order", json={
+        "symbol": "TCS", "side": "SELL", "qty": 5, "price": 3020.0, "product": "DELIVERY"
+    })
+    assert sell_res.status_code == 200
+    assert sell_res.json()["status"] == "filled"
+    after_sell = client.get("/api/portfolio").json()
+    assert after_sell["positions"] == []
 
 
 def test_backtest_runs_swarm_presets_and_chat(monkeypatch, tmp_path):
@@ -576,7 +592,8 @@ def test_delisted_hdfc_migration_and_universal_symbol_search(tmp_path):
     assert root.status_code == 200
     assert "view-research" in root.text
     assert "view-trading" in root.text
-    assert "mode-switcher" in root.text
+    assert "mode-switcher" not in root.text
+    assert "btn-theme-toggle" in root.text
     assert "symbol-search-dropdown" in root.text
     assert "active-hero-quote" in root.text
     assert "hero-live-price" in root.text

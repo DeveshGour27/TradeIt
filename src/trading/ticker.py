@@ -14,6 +14,29 @@ KNOWN_GLOBAL_TICKERS: set[str] = {
 }
 
 
+INDEX_ALIASES: dict[str, str] = {
+    "NIFTY": "^NSEI",
+    "NIFTY50": "^NSEI",
+    "NIFTY 50": "^NSEI",
+    "NIFTY.NS": "^NSEI",
+    "SENSEX": "^BSESN",
+    "BSE SENSEX": "^BSESN",
+    "SENSEX.NS": "^BSESN",
+    "SENSEX.BO": "^BSESN",
+    "BANKNIFTY": "^NSEBANK",
+    "NIFTY BANK": "^NSEBANK",
+    "BANKNIFTY.NS": "^NSEBANK",
+    "INDIAVIX": "^INDIAVIX",
+    "INDIA VIX": "^INDIAVIX",
+    "VIX": "^INDIAVIX",
+    "INDIAVIX.NS": "^INDIAVIX",
+    "NIFTYIT": "^CNXIT",
+    "NIFTY IT": "^CNXIT",
+    "CNXIT": "^CNXIT",
+    "CNXIT.NS": "^CNXIT",
+}
+
+
 def check_delisted(symbol: str) -> str | None:
     """Return a guidance message if the symbol is known-delisted, else None."""
     s = (symbol or "").strip().upper()
@@ -22,9 +45,11 @@ def check_delisted(symbol: str) -> str | None:
 
 
 def normalize(symbol: str) -> str:
-    s = (symbol or "").strip().upper()
+    s = " ".join((symbol or "").strip().upper().split())
     if s in DELISTED_REDIRECTS:
         raise ValueError(DELISTED_REDIRECTS[s][1])
+    if s in INDEX_ALIASES:
+        return INDEX_ALIASES[s]
     if s.startswith("^") or s.endswith(".NS") or s.endswith(".BO") or "=" in s or "-" in s or "." in s:
         return s
     if s in KNOWN_GLOBAL_TICKERS:

@@ -146,6 +146,7 @@ class AgentLoop:
         self.meter = ContextMeter(budget_tokens=6000)
         self._previous_summary = ""
         self._run_iteration = 0
+        self._last_model = ""
         self._llm_usage = {"total_tokens": 0, "prompt_tokens": 0, "completion_tokens": 0}
         self._trace: list[dict] = []
         self._run_dir: Path | None = None
@@ -266,6 +267,7 @@ class AgentLoop:
                         choice0 = (_safe_get(resp, "choices", default=[]) or [{}])[0]
                         msg = _safe_get(choice0, "message", default={})
                         resp_model = _safe_get(resp, "model", default="mock")
+                        self._last_model = str(resp_model or "")
                         candidate = (_safe_get(msg, "content", default="") or "").strip()
                         if resp_model in ("mock", "deterministic") and any(m.get("role") == "tool" for m in messages):
                             candidate = self._fallback_summary(messages, react_trace, last_error)
@@ -307,6 +309,7 @@ class AgentLoop:
                 for k in self._llm_usage:
                     self._llm_usage[k] += usage.get(k, 0)
                 resp_model = _safe_get(resp, "model", default="mock")
+                self._last_model = str(resp_model or "")
                 self._trace.append({
                     "iter": iteration, "event": "llm_call",
                     "model": resp_model, "usage": usage,
@@ -423,6 +426,7 @@ class AgentLoop:
         self._trace.append({"iter": iteration, "event": "complete", "final_content_len": len(final_content)})
         return {
             "status": "success", "content": final_content, "iterations": iteration,
+            "model": self._last_model,
             "react_trace": react_trace, "llm_usage": self._llm_usage,
             "trace": self._trace, "run_dir": str(self._run_dir),
         }

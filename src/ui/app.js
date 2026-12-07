@@ -23,6 +23,7 @@
     lastLiveSignal: null,
     liveSignalPending: false,
     portfolio: null,
+    heldSymbols: new Set(),
     lastNetCashImpact: 0,
     haltArmed: false,
     haltArmTimer: null,
@@ -30,12 +31,15 @@
     btBenchmarkCache: {},
     activeView: "research",
     activeDeckTab: "live-signal",
+    darkMode: false,
     searchResults: [],
     searchFocusIdx: -1,
     searchTimer: null,
     assistantSessionId: "",
     assistantHasMessages: false,
     assistantBusy: false,
+    assistantStreamTimer: null,
+    pendingDeleteThread: null,
     assistantThreads: [],
     assistantRecentOpen: false,
     totalFeesPaid: 0,
@@ -60,6 +64,7 @@
           interval: state.interval,
           activeView: state.activeView,
           activeDeckTab: state.activeDeckTab,
+          darkMode: Boolean(state.darkMode),
           assistantSessionId: state.assistantSessionId,
         })
       );
@@ -94,6 +99,8 @@
       } else if (["live-signal", "backtest", "swarm"].includes(saved.activeDeckTab)) {
         state.activeDeckTab = saved.activeDeckTab;
       }
+      state.darkMode = Boolean(saved.darkMode);
+      applyThemeMode();
       if (saved.assistantSessionId && typeof saved.assistantSessionId === "string") {
         state.assistantSessionId = saved.assistantSessionId;
       }
@@ -209,6 +216,7 @@
     const watchBar = document.getElementById("research-watchlist-bar");
     const askBtn = document.getElementById("btn-ask-symbol");
     if (askBtn) askBtn.classList.toggle("d-none", target === "assistant");
+    document.body.classList.toggle("view-assistant-active", target === "assistant");
 
     Object.entries(views).forEach(([k, el]) => {
       if (!el) return;
@@ -392,6 +400,26 @@
     document.getElementById("spark-sidebar-overlay")?.classList.remove("show");
   }
 
+  function applyThemeMode() {
+    const isDark = Boolean(state.darkMode);
+    document.body.classList.toggle("theme-charcoal", isDark);
+    const icon = document.getElementById("theme-toggle-icon");
+    if (icon) {
+      icon.className = isDark ? "bi bi-sun" : "bi bi-moon-stars";
+    }
+    const btn = document.getElementById("btn-theme-toggle");
+    if (btn) {
+      btn.setAttribute("aria-pressed", isDark ? "true" : "false");
+      btn.title = isDark ? "Switch to Light Mode" : "Toggle Charcoal Dark Mode";
+    }
+  }
+
+  function toggleThemeMode() {
+    state.darkMode = !state.darkMode;
+    applyThemeMode();
+    saveUiState();
+  }
+
   function initSparkShell() {
     let overlay = document.getElementById("spark-sidebar-overlay");
     if (!overlay) {
@@ -427,6 +455,7 @@
     }
 
     const fsBtn = document.getElementById("btn-fullscreen");
+    document.getElementById("btn-theme-toggle")?.addEventListener("click", toggleThemeMode);
     if (fsBtn) {
       fsBtn.addEventListener("click", () => {
         if (!document.fullscreenElement) {
@@ -574,6 +603,7 @@
   // -----------------------------------------------------------------------
   async function loadPortfolio() {
     try {
+      const prevHeld = state.heldSymbols instanceof Set ? state.heldSymbols : new Set();
       const p = await api("/api/portfolio");
       state.portfolio = p;
       updateTicketHoldingContext();
@@ -642,6 +672,17 @@
       renderAllocationDonut(p);
 
       renderPositionsTable(p.positions || []);
+      const nextHeld = renderHeldPositionsStrip();
+      state.heldSymbols = nextHeld;
+      if (prevHeld.has(state.symbol) && !nextHeld.has(state.symbol)) {
+        const nextSym = Array.from(nextHeld)[0];
+        if (nextSym) {
+          selectSymbol(nextSym);
+        } else {
+          updateTicketHoldingContext();
+          refreshFeePreview();
+        }
+      }
       updateModeTradingDot();
     } catch (err) {
       console.error("Failed loading portfolio", err);
@@ -808,37 +849,79 @@
   // -----------------------------------------------------------------------
   // 01 / TERMINAL: WATCHLIST, CANDLESTICKS, FEE PREVIEW, ORDER EXECUTION
   // -----------------------------------------------------------------------
-  async function loadWatchlist(forceRefresh = false) {
-    try {
-      const qs = forceRefresh ? "?refresh=true" : "";
-      const data = await api(`/api/watchlist${qs}`);
-      const strip = document.getElementById("watchlist-strip");
-      if (!strip) return;
-      strip.innerHTML = (data.watchlist || [])
-        .map((w) => {
-          const up = Number(w.day_change_pct) >= 0;
-          const active = w.symbol === state.symbol;
-          const shortSym = w.symbol.replace(/\.NS$/, "");
-          const pxStr = Number(w.last_close || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-          return `
-            <button type="button" class="watch-pill ${active ? "active" : ""}" data-watch-sym="${w.symbol}" title="${w.symbol} · ₹${pxStr}">
-              <span>${shortSym}</span>
-              <span class="watch-pill-price">₹${pxStr}</span>
-              <span class="watch-pill-chg ${up ? "up" : "down"}">${up ? "+" : ""}${Number(w.day_change_pct).toFixed(2)}%</span>
-            </button>
-          `;
-        })
-        .join("");
+  async function loadWatchlist(_forceRefresh = false) {
+    // Render held positions from the active paper portfolio so the top strip
+    // reflects only open positions (quantity > 0).
+    renderHeldPositionsStrip();
+  }
 
-      strip.querySelectorAll("[data-watch-sym]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const sym = btn.getAttribute("data-watch-sym");
-          selectSymbol(sym);
+  function getAggregatedOpenPositions() {
+    const positions = (state.portfolio && state.portfolio.positions) || [];
+    const bySym = new Map();
+    for (const p of positions) {
+      const qty = Number(p.qty || 0);
+      if (qty <= 0 || !p.symbol) continue;
+      const sym = String(p.symbol).toUpperCase();
+      const ltp = Number(p.ltp || p.avg_price || 0);
+      const avg = Number(p.avg_price || 0);
+      const pnl = Number(p.unrealized_pnl || 0);
+      const existing = bySym.get(sym);
+      if (!existing) {
+        bySym.set(sym, {
+          symbol: sym,
+          qty,
+          ltp,
+          costBasis: avg * qty,
+          unrealizedPnl: pnl,
+          unrealizedPnlPct: Number(p.unrealized_pnl_pct || 0),
         });
-      });
-    } catch (err) {
-      console.error("Watchlist error", err);
+      } else {
+        existing.qty += qty;
+        existing.ltp = ltp || existing.ltp;
+        existing.costBasis += avg * qty;
+        existing.unrealizedPnl += pnl;
+        existing.unrealizedPnlPct = existing.costBasis > 0 ? (existing.unrealizedPnl / existing.costBasis) * 100 : 0;
+      }
     }
+    return Array.from(bySym.values());
+  }
+
+  function renderHeldPositionsStrip() {
+    const strip = document.getElementById("watchlist-strip");
+    const openPositions = getAggregatedOpenPositions();
+    const heldSet = new Set(openPositions.map((p) => p.symbol));
+    if (!strip) return heldSet;
+
+    if (openPositions.length === 0) {
+      strip.innerHTML = '<span class="text-muted-green fs-xs d-block py-2">No held positions yet</span>';
+      return heldSet;
+    }
+
+    strip.innerHTML = openPositions
+      .map((p) => {
+        const sym = p.symbol;
+        const pct = Number(p.unrealizedPnlPct || 0);
+        const up = pct >= 0;
+        const pxStr = Number(p.ltp || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+        const shortSym = sym.replace(/\.NS$/, "").replace(/\.BO$/, "");
+
+        return `
+          <button type="button" class="watch-pill ${sym === state.symbol ? "active" : ""}" data-watch-sym="${escapeHtml(sym)}" title="${escapeHtml(sym)} · ₹${pxStr} · ${p.qty} sh">
+            <span>${escapeHtml(shortSym)}</span>
+            <span class="watch-pill-price">₹${pxStr}</span>
+            <span class="watch-pill-chg ${up ? "up" : "down"}">${up ? "+" : ""}${pct.toFixed(2)}%</span>
+          </button>
+        `;
+      })
+      .join("");
+
+    strip.querySelectorAll("[data-watch-sym]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const sym = btn.getAttribute("data-watch-sym");
+        selectSymbol(sym);
+      });
+    });
+    return heldSet;
   }
 
   function inferExchangeBadge(sym) {
@@ -1096,7 +1179,7 @@
       }
 
       C.renderCandleChart(document.getElementById("candle-svg"), barsArr, state.symbol, (bar) => {
-        document.getElementById("ro-date").textContent = bar.date || "--";
+        document.getElementById("ro-date").textContent = formatDateDdMmYyyy(bar.date) || "--";
         document.getElementById("ro-open").textContent = bar.open ?? "--";
         document.getElementById("ro-high").textContent = bar.high ?? "--";
         document.getElementById("ro-low").textContent = bar.low ?? "--";
@@ -1428,7 +1511,7 @@
             const qtyPrefix = t.qty ? `${t.qty} × ` : "";
             return `
               <tr>
-                <td class="mono">${String(t.date || "").slice(0, 10)} <span class="tag ${side === "BUY" ? "green" : "clay"}">${side}</span></td>
+                <td class="mono">${escapeHtml(formatDateDdMmYyyy(t.date || ""))} <span class="tag ${side === "BUY" ? "green" : "clay"}">${side}</span></td>
                 <td class="mono">${qtyPrefix}₹${Number(t.price || 0).toFixed(2)}</td>
                 <td class="mono">₹${Number(t.fees || 0).toFixed(2)}</td>
                 <td class="mono">${t.pnl !== undefined ? `<span class="tag ${cls}">${pnl >= 0 ? "+" : ""}₹${pnl.toFixed(2)}</span>` : "--"}</td>
@@ -1661,7 +1744,7 @@
   function formatReportHtml(text) {
     const lines = String(text || "").split(/\r?\n/);
     const blocks = [];
-    let tableIndex = 0;
+    let tableRows = [];
 
     const styleInline = (rawLine) => {
       let html = formatInlineMarkdown(rawLine);
@@ -1672,26 +1755,37 @@
       return html;
     };
 
+    const flushTable = () => {
+      if (!tableRows.length) return;
+      const [headCells, ...bodyRows] = tableRows;
+      const thHtml = headCells.map((c) => `<th>${styleInline(c)}</th>`).join("");
+      const trHtml = bodyRows
+        .map((row) => `<tr>${row.map((c) => `<td>${styleInline(c)}</td>`).join("")}</tr>`)
+        .join("");
+      blocks.push(
+        `<div class="assistant-table-wrap"><table class="assistant-md-table"><thead><tr>${thHtml}</tr></thead>${trHtml ? `<tbody>${trHtml}</tbody>` : ""}</table></div>`
+      );
+      tableRows = [];
+    };
+
     for (const raw of lines) {
       const trimmed = raw.trim();
       if (!trimmed) {
-        tableIndex = 0;
+        flushTable();
         continue;
       }
-      if (/^\|[\s:-]+\|$/.test(trimmed) || /^\|(?:\s*[-:]+\s*\|)+$/.test(trimmed)) {
+      if (/^\|[\s:-]+(?:\|[\s:-]+)*\|?$/.test(trimmed)) {
         continue;
       }
-      if (trimmed.startsWith("|") && trimmed.endsWith("|")) {
-        const cells = trimmed
-          .slice(1, -1)
-          .split("|")
-          .map((c) => styleInline(c.trim()));
-        const cls = tableIndex === 0 ? "report-table-row is-head" : "report-table-row";
-        tableIndex += 1;
-        blocks.push(`<div class="${cls}">${cells.map((c) => `<span>${c}</span>`).join("")}</div>`);
-        continue;
+      if (trimmed.startsWith("|")) {
+        const inner = trimmed.endsWith("|") ? trimmed.slice(1, -1) : trimmed.slice(1);
+        const cells = inner.split("|").map((c) => c.trim());
+        if (cells.length >= 2) {
+          tableRows.push(cells);
+          continue;
+        }
       }
-      tableIndex = 0;
+      flushTable();
       if (/^#{1,4}\s+/.test(trimmed)) {
         blocks.push(`<div class="report-heading">${styleInline(trimmed.replace(/^#{1,4}\s+/, ""))}</div>`);
         continue;
@@ -1700,8 +1794,14 @@
         blocks.push(`<div class="report-bullet">${styleInline(trimmed.replace(/^[-*]\s+/, ""))}</div>`);
         continue;
       }
+      const ordMatch = trimmed.match(/^(\d+\.)\s+(.*)$/);
+      if (ordMatch) {
+        blocks.push(`<div class="report-ordered"><span class="report-num">${escapeHtml(ordMatch[1])}</span>${styleInline(ordMatch[2])}</div>`);
+        continue;
+      }
       blocks.push(`<div class="report-line">${styleInline(trimmed)}</div>`);
     }
+    flushTable();
     return blocks.join("");
   }
 
@@ -2017,10 +2117,20 @@
   // -----------------------------------------------------------------------
   // SHARED INLINE MARKDOWN FORMATTER
   // -----------------------------------------------------------------------
+  function formatDateDdMmYyyy(val) {
+    const raw = String(val || "").trim();
+    if (!raw) return "";
+    const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})(?:\s+(\d{2}:\d{2}))?/);
+    if (!m) return raw.slice(0, 10);
+    const dmy = `${m[3]}/${m[2]}/${m[1]}`;
+    return m[4] ? `${dmy} ${m[4]}` : dmy;
+  }
+
   function formatInlineMarkdown(text) {
     let safe = escapeHtml(text);
     safe = safe.replace(/`([^`]+)`/g, '<code class="mono" style="background:#f2f4f2;color:#0d2818;border:1px solid #e2e8e2;padding:1px 5px;border-radius:4px;">$1</code>');
     safe = safe.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    safe = safe.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
     return safe;
   }
 
@@ -2387,14 +2497,44 @@
       renameAssistantThread(state.assistantSessionId, cur);
     });
     document.getElementById("btn-assistant-delete")?.addEventListener("click", () => {
-      if (state.assistantSessionId) deleteAssistantThread(state.assistantSessionId);
+      if (state.assistantSessionId) {
+        const curTitle = document.getElementById("assistant-thread-title")?.textContent || "this chat";
+        openChatDeleteConfirm(state.assistantSessionId, curTitle);
+      }
     });
-    document.getElementById("assistant-chat-form")?.addEventListener("submit", (e) => {
+    document.getElementById("btn-chat-delete-cancel")?.addEventListener("click", closeChatDeleteConfirm);
+    document.getElementById("btn-chat-delete-close-x")?.addEventListener("click", closeChatDeleteConfirm);
+    document.getElementById("chat-delete-confirm-overlay")?.addEventListener("click", (e) => {
+      if (e.target && e.target.id === "chat-delete-confirm-overlay") closeChatDeleteConfirm();
+    });
+    document.getElementById("btn-chat-delete-confirm")?.addEventListener("click", async () => {
+      const target = state.pendingDeleteThread;
+      closeChatDeleteConfirm();
+      if (target?.sessionId) await deleteAssistantThread(target.sessionId);
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && state.pendingDeleteThread) closeChatDeleteConfirm();
+    });
+    const assistantForm = document.getElementById("assistant-chat-form");
+    const assistantInp = document.getElementById("assistant-input");
+    const resizeAssistantInput = () => {
+      if (!assistantInp) return;
+      assistantInp.style.height = "auto";
+      assistantInp.style.height = `${Math.min(assistantInp.scrollHeight, 200)}px`;
+    };
+    assistantInp?.addEventListener("input", resizeAssistantInput);
+    assistantInp?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        assistantForm?.requestSubmit();
+      }
+    });
+    assistantForm?.addEventListener("submit", (e) => {
       e.preventDefault();
-      const inp = document.getElementById("assistant-input");
-      const val = inp?.value || "";
+      const val = assistantInp?.value || "";
       if (val.trim()) {
-        inp.value = "";
+        assistantInp.value = "";
+        assistantInp.style.height = "auto";
         sendAssistantMessage(val);
       }
     });
@@ -2615,9 +2755,9 @@
 
   async function refreshLiveTerminal(forceRefresh = false) {
     await Promise.all([
+      loadPortfolio(),
       loadWatchlist(forceRefresh),
       loadMarket(state.symbol, state.period, state.interval, forceRefresh),
-      loadPortfolio(),
     ]);
     if (document.getElementById("ls-auto-sync")?.checked) {
       loadLiveSignal(false);
@@ -2711,7 +2851,7 @@
               <button type="button" class="sidebar-recent-op" data-thread-rename="${escapeHtml(t.session_id)}" data-thread-title="${escapeHtml(t.title || "")}" title="Rename chat">
                 <i class="bi bi-pencil"></i>
               </button>
-              <button type="button" class="sidebar-recent-op" data-thread-delete="${escapeHtml(t.session_id)}" title="Delete chat">
+              <button type="button" class="sidebar-recent-op" data-thread-delete="${escapeHtml(t.session_id)}" data-thread-title="${escapeHtml(t.title || "New Chat")}" title="Delete chat">
                 <i class="bi bi-trash"></i>
               </button>
             </div>
@@ -2741,7 +2881,10 @@
     list.querySelectorAll("[data-thread-delete]").forEach((btn) => {
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
-        deleteAssistantThread(btn.getAttribute("data-thread-delete"));
+        openChatDeleteConfirm(
+          btn.getAttribute("data-thread-delete"),
+          btn.getAttribute("data-thread-title") || "New Chat"
+        );
       });
     });
   }
@@ -2818,36 +2961,111 @@
     return html;
   }
 
-  function renderAssistantMessages(messages, threadTitle = "New Chat") {
+  function cancelAssistantStream() {
+    if (state.assistantStreamTimer) {
+      clearTimeout(state.assistantStreamTimer);
+      state.assistantStreamTimer = null;
+    }
+  }
+
+  function renderSingleAssistantMsg(m, isStreamingTarget = false) {
+    if (m.role === "user") {
+      return `<div class="assistant-msg user">${escapeHtml(m.content || "")}</div>`;
+    }
+    const pills = Array.isArray(m.tool_pills) ? m.tool_pills : [];
+    const pillsHtml = pills.length
+      ? `<div class="assistant-tools-row">${pills.map((p) => `<span class="assistant-tool-pill"><i class="bi bi-check2-circle"></i> ${escapeHtml(p)}</span>`).join("")}</div>`
+      : "";
+    const proposalHtml = renderProposalHtml(m);
+    if (isStreamingTarget) {
+      return `
+        <div class="assistant-msg assistant">
+          ${pillsHtml}
+          <div class="assistant-msg-body is-streaming" data-stream-body="1"></div>
+          ${proposalHtml ? `<div class="assistant-proposal-slot" data-stream-proposal="1" hidden>${proposalHtml}</div>` : ""}
+        </div>
+      `;
+    }
+    return `
+      <div class="assistant-msg assistant">
+        ${pillsHtml}
+        <div class="assistant-msg-body">${formatReportHtml(m.content || "")}</div>
+        ${proposalHtml}
+      </div>
+    `;
+  }
+
+  function streamAssistantReplyLines(list, fullText) {
+    return new Promise((resolve) => {
+      cancelAssistantStream();
+      const bodyEl = list.querySelector('[data-stream-body="1"]');
+      const propEl = list.querySelector('[data-stream-proposal="1"]');
+      if (!bodyEl) {
+        resolve();
+        return;
+      }
+      const lines = String(fullText || "").split("\n");
+      const total = lines.length;
+      if (total <= 1 && !lines[0]) {
+        bodyEl.classList.remove("is-streaming");
+        if (propEl) propEl.hidden = false;
+        resolve();
+        return;
+      }
+      const stepLines = total > 45 ? Math.ceil(total / 40) : 1;
+      const delayMs = total > 24 ? 32 : 48;
+      let shown = 0;
+
+      const tick = () => {
+        shown = Math.min(total, shown + stepLines);
+        while (shown < total && !lines[shown - 1].trim()) {
+          shown += 1;
+        }
+        const wasNearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 90;
+        bodyEl.innerHTML = formatReportHtml(lines.slice(0, shown).join("\n"));
+        if (wasNearBottom) list.scrollTop = list.scrollHeight;
+
+        if (shown >= total) {
+          state.assistantStreamTimer = null;
+          bodyEl.classList.remove("is-streaming");
+          if (propEl) {
+            propEl.hidden = false;
+            if (wasNearBottom) list.scrollTop = list.scrollHeight;
+          }
+          resolve();
+          return;
+        }
+        state.assistantStreamTimer = setTimeout(tick, delayMs);
+      };
+      tick();
+    });
+  }
+
+  function setAssistantWorkspaceState(hasMessages) {
+    const ws = document.getElementById("assistant-workspace");
+    if (!ws) return;
+    ws.classList.toggle("is-empty", !hasMessages);
+    ws.classList.toggle("is-active", Boolean(hasMessages));
+  }
+
+  function renderAssistantMessages(messages, threadTitle = "New Chat", opts = {}) {
+    cancelAssistantStream();
     const titleEl = document.getElementById("assistant-thread-title");
     if (titleEl) titleEl.textContent = threadTitle || "New Chat";
     const list = document.getElementById("assistant-messages");
-    if (!list) return;
+    if (!list) return Promise.resolve();
 
     const arr = Array.isArray(messages) ? messages : [];
     state.assistantHasMessages = arr.length > 0;
+    setAssistantWorkspaceState(state.assistantHasMessages);
     if (!arr.length) {
       list.innerHTML = "";
-      return;
+      return Promise.resolve();
     }
 
+    const animateLast = Boolean(opts.animateLast) && arr[arr.length - 1]?.role === "assistant";
     list.innerHTML = arr
-      .map((m) => {
-        if (m.role === "user") {
-          return `<div class="assistant-msg user">${escapeHtml(m.content || "")}</div>`;
-        }
-        const pills = Array.isArray(m.tool_pills) ? m.tool_pills : [];
-        const pillsHtml = pills.length
-          ? `<div class="assistant-tools-row">${pills.map((p) => `<span class="assistant-tool-pill"><i class="bi bi-check2-circle"></i> ${escapeHtml(p)}</span>`).join("")}</div>`
-          : "";
-        return `
-          <div class="assistant-msg assistant">
-            ${pillsHtml}
-            <div class="assistant-msg-body">${formatReportHtml(m.content || "")}</div>
-            ${renderProposalHtml(m)}
-          </div>
-        `;
-      })
+      .map((m, idx) => renderSingleAssistantMsg(m, animateLast && idx === arr.length - 1))
       .join("");
 
     list.querySelectorAll("[data-confirm-action]").forEach((btn) => {
@@ -2856,6 +3074,11 @@
       });
     });
     list.scrollTop = list.scrollHeight;
+
+    if (animateLast) {
+      return streamAssistantReplyLines(list, arr[arr.length - 1].content || "");
+    }
+    return Promise.resolve();
   }
 
   async function loadAssistantCatalog() {
@@ -2963,6 +3186,28 @@
     }
   }
 
+  function openChatDeleteConfirm(sessionId, title = "New Chat") {
+    if (!sessionId) return;
+    state.pendingDeleteThread = { sessionId, title: title || "New Chat" };
+    const overlay = document.getElementById("chat-delete-confirm-overlay");
+    const titleEl = document.getElementById("chat-delete-target-title");
+    if (titleEl) titleEl.textContent = title || "New Chat";
+    if (overlay) {
+      overlay.hidden = false;
+      overlay.classList.add("open");
+    }
+    requestAnimationFrame(() => document.getElementById("btn-chat-delete-cancel")?.focus());
+  }
+
+  function closeChatDeleteConfirm() {
+    state.pendingDeleteThread = null;
+    const overlay = document.getElementById("chat-delete-confirm-overlay");
+    if (overlay) {
+      overlay.classList.remove("open");
+      overlay.hidden = true;
+    }
+  }
+
   async function deleteAssistantThread(sessionId) {
     if (!sessionId) return;
     try {
@@ -3010,6 +3255,7 @@
     const msg = (text || "").trim();
     if (!msg || state.assistantBusy) return;
     state.assistantBusy = true;
+    setAssistantWorkspaceState(true);
 
     const sendBtn = document.getElementById("btn-assistant-send");
     const statusPill = document.getElementById("assistant-status-pill");
@@ -3046,13 +3292,13 @@
       });
       state.assistantSessionId = res.session_id || state.assistantSessionId;
       saveUiState();
-      renderAssistantMessages(res.messages || [], res.title || "New Chat");
       if (res.threads) renderSidebarRecentThreads(res.threads);
       if (statusPill) {
         const gr = res.grounding || {};
         statusPill.className = gr.verified === false ? "badge-table danger" : "badge-table success";
         statusPill.textContent = gr.total > 0 ? `GROUNDED (${gr.matched}/${gr.total})` : "AGENT READY";
       }
+      await renderAssistantMessages(res.messages || [], res.title || "New Chat", { animateLast: true });
       await applyAssistantUiActions(res.ui_actions);
       syncSidebarActive();
     } catch (err) {

@@ -431,13 +431,28 @@ class _RunBacktestActionTool(BaseTool):
         return json.dumps({"run_id": run_id, "metrics": detail.get("metrics", {})}, default=str)
 
 
+def _format_ddmmyyyy(date_val: str) -> str:
+    raw = str(date_val or "").strip()
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})", raw)
+    if not m:
+        return raw[:10]
+    return f"{m.group(3)}/{m.group(2)}/{m.group(1)}"
+
+
+INDIAN_MARKET_INDICES: tuple[str, ...] = ("^NSEI", "^BSESN", "^NSEBANK", "^INDIAVIX")
+
+
 class _FetchMentionedDataTool(BaseTool):
     name = "fetch_mentioned_data"
-    description = "Fetch live OHLCV price/RSI/52W data, stock fundamentals, and Paper Portfolio NAV/cash/positions/audit logs."
+    description = (
+        "Fetch live OHLCV price/RSI/52W data, stock fundamentals, and Paper Portfolio NAV/cash/positions/audit logs. "
+        "Set market_overview=true for broad Indian market queries to fetch ^NSEI, ^BSESN, ^NSEBANK, and ^INDIAVIX in one call."
+    )
     parameters = {
         "type": "object",
         "properties": {
             "symbols": {"type": "array", "items": {"type": "string"}},
+            "market_overview": {"type": "boolean", "description": "Fetch NIFTY 50, SENSEX, BANKNIFTY, and INDIA VIX snapshot in one call."},
             "include_portfolio": {"type": "boolean"},
             "include_audit_log": {"type": "boolean"},
             "period": {"type": "string"},
@@ -451,6 +466,7 @@ class _FetchMentionedDataTool(BaseTool):
     def execute(
         self,
         symbols: list[str] | None = None,
+        market_overview: bool = False,
         include_portfolio: bool = True,
         include_audit_log: bool = False,
         period: str = "6mo",
@@ -461,19 +477,71 @@ class _FetchMentionedDataTool(BaseTool):
 
         raw_syms = symbols if symbols is not None else []
         syms = [normalize_ticker(s) for s in raw_syms if s]
+        if market_overview:
+            for idx_sym in INDIAN_MARKET_INDICES:
+                if idx_sym not in syms:
+                    syms.append(idx_sym)
+        max_syms = 4 if market_overview else 3
+
+        fetch_period = "1mo" if (market_overview and period == "6mo") else (period or "1mo")
         out: dict[str, Any] = {"market": {}, "fundamentals": {}}
         fund_tool = StockFundamentalsTool()
-        for s in syms[:3]:
+        for s in syms[:max_syms]:
             try:
-                raw_m = dict(fetch_fn(s, period=period or "6mo"))
-                raw_m.pop("bars", None)
+                raw_m = dict(fetch_fn(s, period=fetch_period, refresh=True))
+                bars = raw_m.pop("bars", None) or []
+                latest_bar = bars[-1] if isinstance(bars, list) and bars else {}
+                prev_bar = bars[-2] if isinstance(bars, list) and len(bars) >= 2 else {}
+                summ = dict(raw_m.get("summary") or {})
+
+                bar_date = _format_ddmmyyyy(str(latest_bar.get("date") or raw_m.get("end_date") or ""))
+                close_val = float(latest_bar["close"]) if latest_bar.get("close") is not None else (
+                    float(summ["last_close"]) if summ.get("last_close") is not None else None
+                )
+                open_val = float(latest_bar["open"]) if latest_bar.get("open") is not None else summ.get("open")
+                high_val = float(latest_bar["high"]) if latest_bar.get("high") is not None else summ.get("high")
+                low_val = float(latest_bar["low"]) if latest_bar.get("low") is not None else summ.get("low")
+
+                prev_close_val: float | None
+                if prev_bar.get("close") is not None:
+                    prev_close_val = float(prev_bar["close"])
+                elif summ.get("prev_close") is not None:
+                    prev_close_val = float(summ["prev_close"])
+                else:
+                    prev_close_val = close_val
+
+                change_val: Any
+                change_pct_val: Any
+                if close_val is not None and prev_close_val is not None:
+                    change_val = round(close_val - prev_close_val, 2)
+                    change_pct_val = round((change_val / prev_close_val) * 100.0, 2) if prev_close_val else 0.0
+                else:
+                    change_val = summ.get("day_change")
+                    change_pct_val = summ.get("day_change_pct")
+
+                quote_fields: dict[str, Any] = {
+                    "bar_date": bar_date or None,
+                    "open": round(open_val, 2) if isinstance(open_val, (int, float)) else open_val,
+                    "high": round(high_val, 2) if isinstance(high_val, (int, float)) else high_val,
+                    "low": round(low_val, 2) if isinstance(low_val, (int, float)) else low_val,
+                    "close": round(close_val, 2) if isinstance(close_val, (int, float)) else close_val,
+                    "prev_close": round(prev_close_val, 2) if isinstance(prev_close_val, (int, float)) else prev_close_val,
+                    "change": change_val,
+                    "change_pct": change_pct_val,
+                }
+                for k, v in quote_fields.items():
+                    if v is not None:
+                        summ[k] = v
+                        raw_m[k] = v
+                raw_m["summary"] = summ
                 out["market"][s] = raw_m
             except Exception as exc:
                 out["market"][s] = {"error": str(exc)}
-            try:
-                out["fundamentals"][s] = json.loads(fund_tool.execute(symbol=s))
-            except Exception:
-                pass
+            if not s.startswith("^"):
+                try:
+                    out["fundamentals"][s] = json.loads(fund_tool.execute(symbol=s))
+                except Exception:
+                    pass
         if include_portfolio:
             pe = pe_cls()
             try:
@@ -489,7 +557,7 @@ class _FetchMentionedDataTool(BaseTool):
                     out["audit_log"] = (pe.get_audit_log() or [])[-15:]
             finally:
                 pe.conn.close()
-        self.ctx.add_pill("Fetched market data")
+        self.ctx.add_pill("Fetched market overview" if market_overview else "Fetched market data")
         return json.dumps(out, default=str)
 
 

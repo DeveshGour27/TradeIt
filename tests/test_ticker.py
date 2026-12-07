@@ -55,3 +55,28 @@ class TestNormalize:
         """Index tickers starting with ^ must be preserved without .NS suffix."""
         assert normalize("^NSEI") == "^NSEI"
         assert normalize(" ^bsesn ") == "^BSESN"
+        assert normalize("^NSEBANK") == "^NSEBANK"
+        assert normalize("^INDIAVIX") == "^INDIAVIX"
+
+    def test_indian_index_aliases_resolved(self):
+        """Common Indian index names and .NS-suffixed aliases resolve to exact ^ tickers."""
+        for alias, expected in (
+            ("NIFTY", "^NSEI"),
+            ("NIFTY50", "^NSEI"),
+            ("NIFTY 50", "^NSEI"),
+            ("NIFTY.NS", "^NSEI"),
+            ("SENSEX", "^BSESN"),
+            ("BSE SENSEX", "^BSESN"),
+            ("SENSEX.NS", "^BSESN"),
+            ("BANKNIFTY", "^NSEBANK"),
+            ("NIFTY BANK", "^NSEBANK"),
+            ("BANKNIFTY.NS", "^NSEBANK"),
+            ("INDIAVIX", "^INDIAVIX"),
+            ("INDIA VIX", "^INDIAVIX"),
+            ("VIX", "^INDIAVIX"),
+            ("INDIAVIX.NS", "^INDIAVIX"),
+            ("NIFTYIT", "^CNXIT"),
+            ("NIFTY IT", "^CNXIT"),
+            ("CNXIT", "^CNXIT"),
+        ):
+            assert normalize(alias) == expected

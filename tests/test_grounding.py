@@ -73,7 +73,7 @@ class TestGrounding:
             "last_close": 1373.9,
             "fund_marketCap_lakh_cr": 18.59,
         }))
-        report = "As of 2026-11-25 15:30, RELIANCE.NS closed at ₹1,373.90 (Market Cap ₹18.59 Lakh Cr)."
+        report = "As of 25/11/2026 15:30 (2026-11-25), RELIANCE.NS closed at ₹1,373.90 (Market Cap ₹18.59 Lakh Cr)."
         res = grounding_check(report, Path(td))
         assert res["verified"] is True
         assert res["matched"] == 2

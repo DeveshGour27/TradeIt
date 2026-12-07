@@ -344,6 +344,9 @@ def test_live_assistant_exposes_all_tools_and_available_tools_prompt(monkeypatch
     ):
         assert expected in tool_names
     sys_msg = msgs_sent[0]["content"]
+    assert "Current Date/Time (IST):" in sys_msg
+    assert "/" in sys_msg.split("Current Date/Time (IST):")[1].splitlines()[0]
+    assert " IST" in sys_msg
     assert "Backtest Strategies:" in sys_msg
     assert "Available tools:" in sys_msg
     assert "Catalog:" not in sys_msg
@@ -410,3 +413,61 @@ def test_keltner_squeeze_momentum_proposal_confirm_and_backtest(monkeypatch, tmp
     )
     assert bt.status_code == 200
     assert bt.json()["status"] == "ok"
+
+
+def test_broad_market_overview_fetches_all_four_indices_in_one_call(monkeypatch, tmp_path):
+    _setup_isolated_workstation(monkeypatch, tmp_path)
+    seen_calls: list[tuple[str, bool]] = []
+
+    def _fake_fetch(symbol: str, period: str = "6mo", interval: str = "1d", refresh: bool = False):
+        seen_calls.append((symbol, refresh))
+        base = {"^NSEI": 24500.0, "^BSESN": 80800.0, "^NSEBANK": 52400.0, "^INDIAVIX": 13.8}.get(symbol, 1000.0)
+        return {
+            "symbol": symbol,
+            "period": period,
+            "interval": interval,
+            "source": "yfinance",
+            "bars": [
+                {"date": "2026-12-04", "open": base - 80, "high": base + 50, "low": base - 100, "close": base - 50, "volume": 1000},
+                {"date": "2026-12-07", "open": base - 30, "high": base + 90, "low": base - 60, "close": base, "volume": 1200},
+            ],
+            "summary": {
+                "last_close": base,
+                "latest_rsi14": 58.2,
+            },
+        }
+
+    monkeypatch.setattr(ws_mod, "fetch_market_payload", _fake_fetch)
+    client = TestClient(main_mod.app)
+
+    from src.chatbot.tools import _FetchMentionedDataTool
+
+    # Verify tool JSON explicitly exposes bar_date, open, high, low, close, prev_close, change, change_pct
+    new_thread = client.post("/api/chat/threads", json={"symbol": "", "period": "6mo"}).json()
+    sid = new_thread["session_id"]
+    sess_obj = asst_mod.get_or_create_assistant_thread(sid)
+    ctx = asst_mod._TurnContext(sess=sess_obj, user_message="Analyse today's Indian market", active_symbol="", active_period="6mo")
+    raw_tool = json.loads(_FetchMentionedDataTool(ctx).execute(market_overview=True))
+    nsei = raw_tool["market"]["^NSEI"]
+    assert nsei["bar_date"] == "07/12/2026"
+    assert nsei["close"] == 24500.0
+    assert nsei["prev_close"] == 24450.0
+    assert nsei["change"] == 50.0
+    assert nsei["change_pct"] == 0.2
+    assert all(ref is True for _, ref in seen_calls)
+
+    # Brand-new chat end-to-end check
+    resp = client.post(
+        "/api/chat/send",
+        json={"session_id": sid, "message": "Analyse today's Indian market", "symbol": "", "period": "6mo"},
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "Fetched market overview" in data["tool_pills"]
+    for sym in ("^NSEI", "^BSESN", "^NSEBANK", "^INDIAVIX"):
+        assert sym in data["reply"]
+    assert "07/12/2026" in data["reply"]
+    assert "24500.0" in data["reply"] and "24450.0" in data["reply"]
+    assert "80800.0" in data["reply"] and "80750.0" in data["reply"]
+    assert "+50.00" in data["reply"]
+    assert "+0.20%" in data["reply"]

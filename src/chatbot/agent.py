@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 
 from src.agent import run_agent_turn as run_core_agent_turn
@@ -154,34 +155,54 @@ def _deterministic_fallback_turn(ctx: _TurnContext) -> str:
             f"Confirm below before placing this simulated fill."
         )
 
-    # 6. Web search for news / macro
-    if re.search(r"\b(news|earnings|headline|why did|rbi|fed|sebi|budget|catalyst|today|latest)\b", low):
+    wants_market_overview = bool(
+        re.search(r"\b(today'?s\s+market|indian\s+market|market\s+overview|market\s+today|how\s+is\s+the\s+market|analy[sz]e\s+today'?s\s+market)\b", low)
+    )
+
+    # 6. Web search for news / macro (skip hijacking broad market overview queries on 'today')
+    if not wants_market_overview and re.search(r"\b(news|earnings|headline|why did|rbi|fed|sebi|budget|catalyst|today|latest)\b", low):
         raw = json.loads(_WebSearchActionTool(ctx).execute(query=msg, max_results=4))
         if isinstance(raw, list) and raw:
             lines = [f"- **{r.get('title')}** — {str(r.get('snippet') or '')[:140]}" for r in raw[:4]]
             return "### Live Web Research\n" + "\n".join(lines)
 
-    # 7. Fetch mentioned stock / portfolio data & deliver unbounded trading/general summary
+    # 7. Fetch mentioned stock / market overview / portfolio data
     syms = _extract_tickers(msg)
     wants_portfolio = bool(
         re.search(r"\b(portfolio|cash|nav|position|holding|drawdown|risk|audit|fee|ledger|exposure)\b", low)
     )
-    if syms or wants_portfolio:
+    if syms or wants_market_overview or wants_portfolio:
         fetched = json.loads(
             _FetchMentionedDataTool(ctx).execute(
                 symbols=syms,
+                market_overview=wants_market_overview,
                 include_portfolio=True,
                 include_audit_log="audit" in low or "fee" in low,
+                period="1mo" if wants_market_overview else "6mo",
             )
         )
         parts: list[str] = []
         for sym, mkt in (fetched.get("market") or {}).items():
             summ = mkt.get("summary") or {}
-            if summ.get("last_close") is not None:
+            close_v = mkt.get("close", summ.get("close", summ.get("last_close")))
+            if close_v is not None:
+                bdate = mkt.get("bar_date", summ.get("bar_date", ""))
+                prev_v = mkt.get("prev_close", summ.get("prev_close"))
+                chg_v = mkt.get("change", summ.get("change", summ.get("day_change", 0)))
+                chg_pct = mkt.get("change_pct", summ.get("change_pct", summ.get("day_change_pct", 0)))
+                open_v = mkt.get("open", summ.get("open"))
+                high_v = mkt.get("high", summ.get("high"))
+                low_v = mkt.get("low", summ.get("low"))
+                ohlc = (
+                    f" | O: {open_v}, H: {high_v}, L: {low_v}"
+                    if open_v is not None and high_v is not None and low_v is not None
+                    else ""
+                )
+                prev_txt = f" | Prev Close: {prev_v}" if prev_v is not None else ""
+                date_txt = f" [{bdate}]" if bdate else ""
                 parts.append(
-                    f"**{sym}** sits at **₹{summ['last_close']}** (`{summ.get('day_change_pct', 0):+.2f}%` 1D) "
-                    f"with RSI(14) `{summ.get('latest_rsi14', '--')}` and period range "
-                    f"`₹{summ.get('period_low', '--')} – ₹{summ.get('period_high', '--')}`."
+                    f"**{sym}**{date_txt} sits at **{close_v}** (`{float(chg_v):+.2f}` / `{float(chg_pct):+.2f}%` 1D{prev_txt}{ohlc})"
+                    + (f" · RSI(14) `{summ['latest_rsi14']}`" if summ.get("latest_rsi14") is not None else "")
                 )
         port = fetched.get("portfolio") or {}
         if port:
@@ -254,20 +275,23 @@ def run_assistant_turn(
         catalog_keys = ", ".join(get_all_strategy_descriptions().keys()) or "none"
         nav_note = " (entry-valued; call fetch_mentioned_data for live MTM)" if pos_list else ""
 
+        ist_now = datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%A, %d/%m/%Y %H:%M IST")
         sys_context = (
             f"You are TradeIt's global quantitative analyst and tool-calling workstation agent.\n\n"
             f"[Live Workstation State]\n"
+            f"- Current Date/Time (IST): {ist_now}\n"
             f"- Paper Portfolio NAV: ₹{nav_val['total_nav']:,.2f}{nav_note} | Available Cash: ₹{cash_val:,.2f} | Open Positions: {len(pos_list)}\n"
             f"- Backtest Strategies: [{catalog_keys}]\n"
             f"- Pending Confirmation: {pending_info or 'None'}\n\n"
             f"[Core Operating Rules]\n"
             f"1. Unbounded Scope: Never lock or bias responses toward any single UI ticker. Analyze any NSE/BSE/global ticker(s) mentioned by the user, or answer general finance, macro, and trading questions directly.\n"
-            f"2. Grounded Data Only: Before citing live prices, indicators, portfolio holdings, fees, or backtest metrics, call the relevant tool (`fetch_mentioned_data`, `run_backtest_action`, etc.). Never invent market numbers or backtest results. Use `web_search_action` when queries involve recent news, earnings, corporate actions, or regulatory/tax changes.\n"
+            f"2. Grounded Data Only: Before citing live prices, index levels, indicators, portfolio holdings, fees, or backtest metrics, call `fetch_mentioned_data` (pass `market_overview=true` for broad Indian market queries like 'analyse today\\'s market' to get `^NSEI`, `^BSESN`, `^NSEBANK`, and `^INDIAVIX` in one call) or `run_backtest_action`. Report exact `bar_date` (dd/mm/yyyy), `close`, `prev_close`, `change`, and `change_pct` values from the tool output without guessing dates or numbers, and format all dates as dd/mm/yyyy. Use `web_search_action` when queries involve recent news, earnings, corporate actions, or regulatory/tax changes.\n"
             f"3. Custom Strategy Workflow: When the user describes or discusses a trading strategy not already in Backtest Strategies, call `detect_and_propose_strategy` to map its entry, exit, stop-loss, and parameters (natively supports EMA, ATR, Keltner Channels, RSI >/< comparisons, SMA/DMA, Bollinger Bands, Donchian Channels, and Volume Ratio), then ask if they want to add it to Backtest. Only warn about indicator mismatch when `unsupported_indicators` in the tool output is non-empty.\n"
             f"4. Strict Confirmation Gates: Use `draft_paper_order` only to preview an unconfirmed ticket. NEVER call `register_strategy_to_backtest` or execute a paper order unless the user has explicitly confirmed that exact action in the conversation.\n"
             f"5. Trading Rigor: Frame trade setups and strategy evaluations with clear entry/exit logic, invalidation/stop-loss levels, position sizing or drawdown risk, and regime/failure-mode caveats.\n\n"
             f"[Response Style]\n"
-            f"- Be direct, scannable, and concise—lead with the answer or key takeaway, use compact bullets for multi-part metrics or rules, and avoid generic filler."
+            f"- Scale length to the question: 1-3 direct sentences for simple lookups; structured headings, bold key terms, bullets, or complete compact Markdown tables for multi-stock/strategy analysis.\n"
+            f"- Lead with the key takeaway first, keep paragraphs concise, and never truncate tables mid-row."
         )
         history = [{"role": m["role"], "content": str(m.get("content") or "")} for m in sess["messages"][-8:-1]]
         reply_text, _ = run_core_agent_turn(

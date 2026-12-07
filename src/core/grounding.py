@@ -36,6 +36,7 @@ def load_artifacts(run_dir: Path) -> dict:
 def _extract_numbers(text: str) -> list[float]:
     """Extract numeric financial claims from text while ignoring dates, times, window labels, and list bullets."""
     cleaned = re.sub(r"\b\d{4}-\d{2}-\d{2}\b", " ", text or "")
+    cleaned = re.sub(r"\b\d{1,2}/\d{1,2}/\d{2,4}\b", " ", cleaned)
     cleaned = re.sub(r"\b\d{1,2}:\d{2}(?::\d{2})?\b", " ", cleaned)
     cleaned = re.sub(r"\b52[- ]?(?:week|wk|w)\b", " ", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\b(?:nifty\s*50|sensex\s*30|bse\s*500|rsi[- (]*14\)?|sma[- ]?(?:20|50|200))\b", " ", cleaned, flags=re.IGNORECASE)

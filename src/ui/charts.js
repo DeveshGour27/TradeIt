@@ -192,7 +192,8 @@
         "font-size": "10",
       });
       const dt = String(bars[idx].date || "");
-      t.textContent = dt.length > 10 ? dt.slice(5, 16) : dt.slice(0, 10);
+      const mDt = dt.match(/^(\d{4})-(\d{2})-(\d{2})(?:\s+(\d{2}:\d{2}))?/);
+      t.textContent = mDt ? (mDt[4] ? `${mDt[3]}/${mDt[2]} ${mDt[4]}` : `${mDt[3]}/${mDt[2]}/${mDt[1]}`) : dt.slice(0, 10);
       svg.appendChild(t);
     });
 
@@ -412,7 +413,9 @@
         "font-family": "IBM Plex Mono, monospace",
         "font-size": "10",
       });
-      t.textContent = String(r.date || r.day || `Bar ${idx + 1}`).slice(0, 10);
+      const rawEqDt = String(r.date || r.day || `Bar ${idx + 1}`);
+      const mEqDt = rawEqDt.match(/^(\d{4})-(\d{2})-(\d{2})/);
+      t.textContent = mEqDt ? `${mEqDt[3]}/${mEqDt[2]}/${mEqDt[1]}` : rawEqDt.slice(0, 10);
       svg.appendChild(t);
     });
 

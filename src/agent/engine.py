@@ -44,7 +44,13 @@ def run_agent_turn(
             session_id=session_id,
             system_prompt=system_prompt or None,
         )
-        model_used = str((raw_result.get("llm_usage") or {}).get("model") or "")
+        trace = raw_result.get("trace") or []
+        trace_models = [str(t.get("model") or "") for t in trace if isinstance(t, dict) and t.get("model")]
+        model_used = str(
+            raw_result.get("model")
+            or (raw_result.get("llm_usage") or {}).get("model")
+            or (trace_models[-1] if trace_models else "")
+        )
         if model_used != "mock" and raw_result.get("content"):
             reply_text = str(raw_result["content"])
 

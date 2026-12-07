@@ -23,9 +23,14 @@ _TICKER_IGNORE = {
 
 
 def extract_tickers(message: str, default_sym: str = "") -> list[str]:
-    """Extract normalized ticker symbols explicitly mentioned in user text."""
-    candidates = re.findall(r"\b([A-Z]{2,12}(?:\.NS|\.BO)?|\^[A-Z]{3,10}|[0-9]{6}\.BO)\b", message or "")
+    """Extract normalized ticker symbols (including Indian indices) from user text."""
+    text = message or ""
     found: list[str] = []
+    for phrase in re.findall(r"\b(?:NIFTY\s+50|BSE\s+SENSEX|NIFTY\s+BANK|INDIA\s+VIX|NIFTY\s+IT)\b", text, re.I):
+        norm = normalize_ticker(phrase)
+        if norm and norm not in found:
+            found.append(norm)
+    candidates = re.findall(r"\b([A-Z]{2,12}(?:\.NS|\.BO)?|\^[A-Z]{3,10}|[0-9]{6}\.BO)\b", text)
     for raw in candidates:
         if raw in _TICKER_IGNORE:
             continue
@@ -34,7 +39,7 @@ def extract_tickers(message: str, default_sym: str = "") -> list[str]:
             found.append(norm)
     if not found and default_sym:
         found.append(normalize_ticker(default_sym))
-    return found[:3]
+    return found[:4]
 
 
 def _chatbot_override(name: str, default: Any) -> Any:
