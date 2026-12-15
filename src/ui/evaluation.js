@@ -150,22 +150,35 @@
     }
   };
 
-  function feedHealth(data, marketOpen) {
+  function feedHealth(data, marketOpen, requestedInterval) {
     const feed = document.getElementById("feed-health");
     const warnings = [];
-    const fetched = data.fetched_at ? date(data.fetched_at) : "unknown";
+    const source = {yfinance:"Yahoo Finance", disk_cache:"Cached", disk_cache_sliced:"Cached subset",
+      unavailable:"Unavailable", loading:"Updating…"}[data.source] || data.source || "Source unknown";
+    if (data.source === "loading") {
+      feed.textContent = source;
+      feed.classList.remove("lab-warning");
+      return source;
+    }
+    if (data.interval && requestedInterval && data.interval !== requestedInterval) {
+      warnings.push(requestedInterval + " unavailable · Showing " + data.interval + " bars");
+    }
     const latest = data.bars?.at(-1)?.date;
     const intraday = /[mh]$/.test(data.interval);
     const age = Date.now() - Date.parse(intraday ? String(latest).replace(" ","T") + ":00+05:30" : latest + "T15:30:00+05:30");
     if (!latest) warnings.push("Prices missing");
-    else if (!Number.isFinite(age) || !data.fetched_at) warnings.push("Freshness unknown");
-    else if (age > 4 * 86400000 || (marketOpen && intraday && age > Math.max(30, parseInt(data.interval)*(data.interval.endsWith("h") ? 120 : 2))*60000)) warnings.push("Potentially stale prices");
+    else if (!Number.isFinite(age)) warnings.push("Freshness unknown");
+    else if (age > (data.interval === "1wk" ? 10 : 4) * 86400000 || (marketOpen && intraday && age > Math.max(30, parseInt(data.interval)*(data.interval.endsWith("h") ? 120 : 2))*60000)) warnings.push("Potentially stale prices");
+    if (latest && !data.fetched_at) warnings.push("Fetch time unknown");
     if (data.dropped_bars) warnings.push(data.dropped_bars + " incomplete bars removed");
     if (data.fundamentals?.error || !data.fundamentals) warnings.push("Fundamentals unavailable");
     if (data.provider_symbol && data.provider_symbol !== data.symbol) warnings.push("Alternate listing " + data.provider_symbol);
-    feed.textContent = [data.source === "yfinance" ? "Yahoo Finance" : data.source, "Last bar " + (latest || "—"), "Fetched " + fetched + " IST", ...warnings].join(" · ");
+    const details = [source];
+    if (latest) details.push("Last bar " + latest + (intraday ? " IST" : ""));
+    if (data.fetched_at) details.push("Fetched " + date(data.fetched_at) + " IST");
+    feed.textContent = [...details, ...warnings].join(" · ");
     feed.classList.toggle("lab-warning", Boolean(warnings.length));
-    return fetched;
+    return source;
   }
   window.analystLab = {open, feedHealth, recorded() { el("mode").value = "real"; }};
 })();

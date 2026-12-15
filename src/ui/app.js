@@ -47,7 +47,6 @@
     customPresetSlugs: new Set(),
     apexCharts: {
       income: null,
-      returns: null,
       allocation: null,
     },
   };
@@ -254,13 +253,13 @@
     }
 
     if (target === "research") {
-      if (mainTitle) mainTitle.textContent = "Market Structure & Research Lab";
-      if (mainSub) mainSub.textContent = "Single-symbol NSE, BSE, Index & Global analysis, strategy backtests, Swarm committee & Agentic AI Workstation.";
+      if (mainTitle) mainTitle.textContent = "Market overview";
+      if (mainSub) mainSub.textContent = "Explore price history and track your paper portfolio.";
       if (watchBar) watchBar.classList.remove("d-none");
       requestAnimationFrame(() => positionPeriodSlider());
     } else if (target === "trading") {
       if (mainTitle) mainTitle.textContent = "Paper Portfolio & Execution Ledger";
-      if (mainSub) mainSub.textContent = "Simulated NSE/BSE paper fills, 2026 Indian statutory tax calculator, MTM holdings & SQLite audit log.";
+      if (mainSub) mainSub.textContent = "Review simulated orders, holdings and estimated charges.";
       if (watchBar) watchBar.classList.add("d-none");
       requestAnimationFrame(positionAuditSlider);
       if (prev !== "trading") {
@@ -311,12 +310,14 @@
   function renderSparklineChart(slotKey, containerId, seriesData, colorHex) {
     if (typeof ApexCharts === "undefined") return;
     const container = document.getElementById(containerId);
-    if (!container || !Array.isArray(seriesData) || seriesData.length < 2) return;
+    if (!container) return;
     const prev = state.apexCharts[slotKey];
     if (prev && typeof prev.destroy === "function") {
       try { prev.destroy(); } catch {}
     }
     container.innerHTML = "";
+    state.apexCharts[slotKey] = null;
+    if (seriesData.length < 2) return;
     const chart = new ApexCharts(container, {
       series: [{ data: seriesData }],
       chart: {
@@ -571,15 +572,17 @@
     });
     clockEl.textContent = `IST ${istStr}`;
     const open = isNseLiveSession(now);
+    document.getElementById("system-pulse-dot").classList.toggle("off-hours", !open);
     if (state.halted) {
       sessEl.textContent = "HALTED";
     } else {
-      sessEl.textContent = open ? "NSE LIVE" : "AFTER-HOURS";
+      sessEl.textContent = open ? "NSE HOURS" : "AFTER HOURS";
     }
   }
 
   function applyHaltUi(halted) {
     state.halted = Boolean(halted);
+    document.getElementById("engine-status").textContent = state.halted ? "Halted" : "Active";
     if (state.halted) {
       state.haltArmed = false;
       if (state.haltArmTimer) {
@@ -654,8 +657,7 @@
       const resPnlEl = document.getElementById("res-tele-pnl");
       const resPnlWrap = document.getElementById("res-tele-pnl-wrap");
       if (resPnlEl) {
-        const retSign = pnlNum >= 0 ? "+" : "-";
-        resPnlEl.textContent = `${retSign}₹${Math.abs(pnlNum).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} MTM`;
+        resPnlEl.textContent = "Unrealized P&L " + M.formatNumber(pnlNum, "signed-inr");
       }
       if (resPnlWrap) {
         resPnlWrap.classList.toggle("trend-up", pnlNum >= 0);
@@ -675,16 +677,14 @@
       // Ledger & Research Drawdown Gauges
       const ddPct = Number(p.drawdown_pct || 0);
       const maxDd = Number(p.limits?.max_drawdown_pct || 15);
+      document.getElementById("profile-drawdown").textContent = maxDd.toFixed(1) + "%";
       const ddRatio = Math.min(100, (ddPct / maxDd) * 100);
       const ddFill = document.getElementById("g-dd-fill");
       document.getElementById("g-dd-label").textContent = `${ddPct.toFixed(2)}% / ${maxDd.toFixed(1)}%`;
       ddFill.style.width = `${ddRatio.toFixed(1)}%`;
       ddFill.className = `progress-bar ${ddRatio > 70 ? "bg-danger" : ddRatio > 40 ? "bg-brand-orange" : "bg-success"}`;
 
-      const progDdVal = document.getElementById("prog-dd-val");
-      const progDdBar = document.getElementById("prog-dd-bar");
-      if (progDdVal) progDdVal.textContent = `${ddPct.toFixed(2)}% / ${maxDd.toFixed(0)}%`;
-      if (progDdBar) progDdBar.style.width = `${Math.max(2, ddRatio).toFixed(1)}%`;
+      setGauge("dd", ddRatio, ddPct.toFixed(2) + "% / " + maxDd.toFixed(1) + "%");
 
       const posCount = (p.positions || []).length;
       const maxPos = Number(p.limits?.max_total_positions || 5);
@@ -695,14 +695,8 @@
       document.getElementById("g-dep-label").textContent = `${deployedPct.toFixed(1)}%`;
       document.getElementById("g-dep-fill").style.width = `${deployedPct.toFixed(1)}%`;
 
-      if ([p.initial_capital, p.peak_nav, p.total_nav].every((v) => Number.isFinite(Number(v)))) {
-        const navSeries = [
-          Number(p.initial_capital),
-          Number(p.peak_nav),
-          Number(p.total_nav),
-        ];
-        renderSparklineChart("returns", "return-sparkline", navSeries, pnlNum >= 0 ? "#22C55E" : "#EF4444");
-      }
+      document.getElementById("summary-invested").textContent = deployedPct.toFixed(1) + "% of NAV";
+      document.getElementById("summary-allocation").style.width = deployedPct + "%";
       renderAllocationDonut(p);
 
       renderPositionsTable(p.positions || []);
@@ -931,17 +925,16 @@
       return heldSet;
     }
 
-    strip.innerHTML = openPositions
+    strip.innerHTML = '<small class="holdings-label">Holdings · Unrealized P&amp;L</small>' + openPositions
       .map((p) => {
         const sym = p.symbol;
         const pct = Number(p.unrealizedPnlPct || 0);
         const up = pct >= 0;
         const pxStr = Number(p.ltp || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-        const shortSym = sym.replace(/\.NS$/, "").replace(/\.BO$/, "");
 
         return `
           <button type="button" class="watch-pill ${sym === state.symbol ? "active" : ""}" data-watch-sym="${escapeHtml(sym)}" title="${escapeHtml(sym)} · ₹${pxStr} · ${p.qty} sh">
-            <span>${escapeHtml(shortSym)}</span>
+            <span>${escapeHtml(sym)}</span>
             <span class="watch-pill-price">₹${pxStr}</span>
             <span class="watch-pill-chg ${up ? "up" : "down"}">${up ? "+" : ""}${pct.toFixed(2)}%</span>
           </button>
@@ -1055,11 +1048,9 @@
     document.getElementById("order-symbol").value = state.symbol;
     document.getElementById("bt-symbol").value = state.symbol;
     document.getElementById("swarm-target").value = state.symbol;
-    const activeBadge = document.getElementById("active-sym-code");
-    if (activeBadge) activeBadge.textContent = state.symbol;
-    const exchBadge = document.getElementById("active-sym-exchange");
-    if (exchBadge) exchBadge.textContent = inferExchangeBadge(state.symbol);
-
+    document.getElementById("order-price").value = "";
+    renderMarket({symbol: raw, source: "loading", bars: []}, state.interval);
+    resetSignal();
     updateTicketHoldingContext();
     document.querySelectorAll(".watch-pill").forEach((c) => {
       c.classList.toggle("active", c.getAttribute("data-watch-sym") === state.symbol);
@@ -1084,147 +1075,134 @@
     return M.formatNumber(n, "inr");
   }
 
-  function renderFundamentals(fund) {
-    const f = fund && !fund.error ? fund : {};
-    document.getElementById("fund-sector").textContent = f.sector || "--";
-    document.getElementById("fund-mcap").textContent = formatInrCompact(f.marketCap);
-    document.getElementById("fund-pe").textContent =
-      Number.isFinite(Number(f.trailingPE)) ? Number(f.trailingPE).toFixed(2) : "--";
+  function symbolCurrencyMeta(sym, currency) {
+    const indian = /\.(NS|BO)$/.test(sym);
+    const usd = /^[A-Z]+$|-USD$/.test(sym);
+    const code = sym.startsWith("^") ? "pts" : currency || (indian ? "INR" : usd ? "USD" : "Unit unknown");
+    const prefix = { INR: "₹", USD: "$", EUR: "€", GBP: "£", pts: "", "Unit unknown": "" }[code] ?? (code + " ");
+    const locale = code === "INR" ? "en-IN" : "en-US";
+    const price = value => Number.isFinite(value)
+      ? prefix + value.toLocaleString(locale, {minimumFractionDigits: 2, maximumFractionDigits: 2})
+      : "—";
+    return {code, price, locale};
+  }
+
+  function renderFundamentals(f, unit) {
+    document.getElementById("fund-sector").textContent = f.sector || "—";
+    document.getElementById("fund-mcap").textContent = unit.code === "INR"
+      ? formatInrCompact(f.marketCap)
+      : f.marketCap > 0 ? unit.code + " " + f.marketCap.toLocaleString(unit.locale, {notation:"compact", maximumFractionDigits:2}) : "—";
+    document.getElementById("fund-pe").textContent = Number.isFinite(f.trailingPE) ? f.trailingPE.toFixed(2) : "—";
     document.getElementById("fund-52w").textContent =
-      f.fiftyTwoWeekHigh != null && f.fiftyTwoWeekLow != null
-        ? `₹${Number(f.fiftyTwoWeekHigh).toFixed(0)} / ₹${Number(f.fiftyTwoWeekLow).toFixed(0)}`
-        : "--";
-    document.getElementById("fund-target").textContent =
-      Number.isFinite(Number(f.targetMeanPrice)) ? `₹${Number(f.targetMeanPrice).toFixed(2)}` : "--";
+      [f.fiftyTwoWeekHigh, f.fiftyTwoWeekLow].every(Number.isFinite)
+        ? unit.price(f.fiftyTwoWeekHigh) + " / " + unit.price(f.fiftyTwoWeekLow) : "—";
+    document.getElementById("fund-target").textContent = unit.price(f.targetMeanPrice);
   }
 
-  function symbolCurrencyMeta(sym) {
-    const s = String(sym || "").toUpperCase();
-    const isIn = s.endsWith(".NS") || s.endsWith(".BO") || ["^NSEI", "^NSEBANK", "^BSESN", "^CNXIT", "^INDIAVIX"].includes(s);
-    return isIn ? { format: "inr", prefix: "₹", locale: "en-IN" } : { format: "usd", prefix: "$", locale: "en-US" };
+  function setGauge(key, value, label) {
+    const bar = document.getElementById("prog-" + key + "-bar");
+    const width = Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 0;
+    bar.style.width = width + "%";
+    bar.parentElement.setAttribute("aria-valuenow", width);
+    bar.parentElement.setAttribute("aria-valuetext", Number.isFinite(value) ? label : "Unavailable");
+    document.getElementById("prog-" + key + "-val").textContent = Number.isFinite(value) ? label : "—";
   }
 
+  function renderMarket(data, requestedInterval) {
+    const bars = data.bars || [];
+    const s = data.summary || {};
+    const fund = data.fundamentals && !data.fundamentals.error ? data.fundamentals : {};
+    const unit = symbolCurrencyMeta(data.symbol, fund.currency);
+    const interval = data.interval || requestedInterval;
+    const el = id => document.getElementById(id);
+    const last = bars.at(-1);
+    const source = window.analystLab.feedHealth(data, isNseLiveSession(), requestedInterval);
+    const listing = data.provider_symbol || data.symbol;
+    el("market-source-tag").textContent = el("feed-health").textContent;
+    el("active-sym-code").textContent = data.symbol;
+    el("active-sym-exchange").textContent = inferExchangeBadge(data.symbol);
+    const sourceLabel = listing === data.symbol ? source : source + " via " + listing;
+    const timeZone = /[mh]$/.test(interval) ? " IST" : "";
+    el("active-hero-meta").textContent = last ? sourceLabel + " · " + formatDateDdMmYyyy(last.date) + timeZone : source;
+    el("ro-sym").textContent = listing;
+    el("bar-interval").textContent = last ? bars.length + " × " + interval + " bars · " + unit.code : "No prices";
+    el("key-20").hidden = bars.length <= 20;
+    el("key-50").hidden = bars.length <= 50;
+    state.lastClosePrice = s.last_close ?? 0;
+    el("hero-live-price").textContent = unit.price(s.last_close) + (last && unit.code === "pts" ? " pts" : "");
+    const change = el("hero-day-change");
+    change.className = "tag";
+    change.textContent = "No comparison";
+    if (bars.length > 1 && s.day_change != null && s.day_change_pct != null && s.prev_close) {
+      const sign = s.day_change > 0 ? "+" : s.day_change < 0 ? "−" : "";
+      if (sign) change.classList.add(s.day_change > 0 ? "green" : "clay");
+      change.textContent = sign + unit.price(Math.abs(s.day_change)) + " (" + sign + Math.abs(s.day_change_pct).toFixed(2) + "%) · " + interval;
+    }
+
+    const ret = bars.length > 1 && bars[0].close ? s.period_change_pct : null;
+    el("stat-ret").textContent = ret == null ? "—" : (ret > 0 ? "+" : "") + ret.toFixed(2) + "%";
+    el("stat-ret").style.setProperty("--return-color", ret > 0 ? "var(--green-ink)" : ret < 0 ? "var(--clay-ink)" : "var(--ink-primary)");
+    el("return-window").textContent = ret == null ? "Two closes required" :
+      formatDateDdMmYyyy(bars[0].date) + " – " + formatDateDdMmYyyy(last.date);
+    el("stat-range").textContent = last ? "Low " + unit.price(s.period_low) + " · High " + unit.price(s.period_high) : "Range unavailable";
+    renderSparklineChart("income", "income-sparkline", bars.map(b => b.close), ret < 0 ? "#ef6257" : "#16a477");
+    renderFundamentals(fund, unit);
+    setGauge("rsi", s.latest_rsi14, s.latest_rsi14?.toFixed(1));
+    const high = fund.fiftyTwoWeekHigh;
+    const low = fund.fiftyTwoWeekLow;
+    const position = [high, low, s.last_close].every(Number.isFinite) && high > low
+      ? 100 * (s.last_close - low) / (high - low) : NaN;
+    setGauge("52w", position, position.toFixed(0) + "% of range");
+    const prior = bars.slice(-21, -1);
+    const average = prior.length === 20 ? prior.reduce((sum, bar) => sum + bar.volume, 0) / 20 : 0;
+    const ratio = average > 0 && last.volume > 0 ? last.volume / average : NaN;
+    setGauge("vol", ratio * 50, ratio.toFixed(2) + "×");
+
+    function readBar(bar) {
+      el("ro-date").textContent = formatDateDdMmYyyy(bar?.date) || "—";
+      for (const key of ["open", "high", "low", "close", "sma20", "sma50"]) {
+        el("ro-" + key).textContent = bar?.[key]?.toFixed(2) ?? "—";
+      }
+      el("ro-vol").textContent = bar?.volume?.toLocaleString(unit.locale) ?? "—";
+    }
+    if (!last) readBar(null);
+    C.renderCandleChart(el("candle-svg"), bars, listing, readBar);
+  }
+
+  let marketRequest = 0;
   async function loadMarket(symbol, period, interval = state.interval || "1d", forceRefresh = true) {
+    const request = ++marketRequest;
+    const meta = document.getElementById("active-hero-meta");
+    meta.textContent = "Updating…";
+    let data;
     try {
       const refreshQs = forceRefresh ? "&refresh=true" : "";
-      const data = await api(
+      data = await api(
         `/api/market?symbol=${encodeURIComponent(symbol)}&period=${encodeURIComponent(period)}&interval=${encodeURIComponent(interval)}${refreshQs}&include_fundamentals=true`
       );
-      state.symbol = data.symbol || symbol;
-      if (data.error && (!data.bars || !data.bars.length)) {
-        showGuidanceBanner(data.error);
-      }
-      const activeBadge = document.getElementById("active-sym-code");
-      if (activeBadge) activeBadge.textContent = state.symbol;
-      const exchBadge = document.getElementById("active-sym-exchange");
-      if (exchBadge) exchBadge.textContent = inferExchangeBadge(state.symbol);
-      const tsStr = window.analystLab.feedHealth(data, isNseLiveSession());
-      document.getElementById("market-source-tag").textContent = `source: ${data.source || "--"} · ${tsStr}`;
-      document.getElementById("ro-sym").textContent = state.symbol;
-
-      const s = data.summary || {};
-      const cur = symbolCurrencyMeta(state.symbol);
-      const heroPxEl = document.getElementById("hero-live-price");
-      const heroChgEl = document.getElementById("hero-day-change");
-      const heroMetaEl = document.getElementById("active-hero-meta");
-      if (heroMetaEl) {
-        const srcLabel = data.source === "yfinance" ? "YAHOO" : String(data.source || "CACHE").toUpperCase().replace(/_/g, " ");
-        heroMetaEl.textContent = `${srcLabel} · ${tsStr} IST`;
-      }
-      if (s.last_close != null) {
-        state.lastClosePrice = Number(s.last_close);
-        if (heroPxEl) M.animateValue(heroPxEl, s.last_close, { format: cur.format });
-        if (heroChgEl && s.day_change != null && s.day_change_pct != null) {
-          const dChg = Number(s.day_change);
-          const dPct = Number(s.day_change_pct);
-          const dUp = dChg >= 0;
-          heroChgEl.className = `tag ${dUp ? "green" : "clay"}`;
-          heroChgEl.textContent = `${dUp ? "+" : "-"}${cur.prefix}${Math.abs(dChg).toFixed(2)} (${dUp ? "+" : ""}${dPct.toFixed(2)}%) 1D`;
-        }
-        const orderPx = document.getElementById("order-price");
-        if (orderPx && document.activeElement !== orderPx) orderPx.value = Number(s.last_close).toFixed(2);
-      } else {
-        state.lastClosePrice = 0;
-        if (heroPxEl) heroPxEl.textContent = "--";
-        if (heroChgEl) {
-          heroChgEl.className = "tag";
-          heroChgEl.textContent = "-- (--%)";
-        }
-      }
-      renderFundamentals(data.fundamentals);
-      syncBacktestSizingUi();
-
-      const retEl = document.getElementById("stat-ret");
-      const retWrap = document.getElementById("stat-ret-wrap");
-      if (s.period_change_pct != null) {
-        const up = s.period_change_pct >= 0;
-        retEl.textContent = `${up ? "+" : ""}${s.period_change_pct.toFixed(2)}%`;
-        retEl.style.color = up ? "var(--green-ink)" : "var(--clay-ink)";
-        if (retWrap) {
-          retWrap.classList.toggle("trend-up", up);
-          retWrap.classList.toggle("trend-down", !up);
-        }
-      } else {
-        retEl.textContent = "--";
-      }
-
-      document.getElementById("stat-range").textContent =
-        s.period_high != null ? `Range ${cur.prefix}${s.period_high} / ${cur.prefix}${s.period_low}` : "--";
-
-      const rsiVal = Number(s.latest_rsi14);
-      const progRsiVal = document.getElementById("prog-rsi-val");
-      const progRsiBar = document.getElementById("prog-rsi-bar");
-      if (progRsiVal && progRsiBar && Number.isFinite(rsiVal)) {
-        progRsiVal.textContent = `${rsiVal.toFixed(1)}`;
-        progRsiBar.style.width = `${Math.max(4, Math.min(100, rsiVal)).toFixed(1)}%`;
-      }
-
-      const fund = data.fundamentals && !data.fundamentals.error ? data.fundamentals : {};
-      const hi52 = Number(fund.fiftyTwoWeekHigh ?? s.period_high);
-      const lo52 = Number(fund.fiftyTwoWeekLow ?? s.period_low);
-      const closeVal = Number(s.last_close);
-      const prog52Val = document.getElementById("prog-52w-val");
-      const prog52Bar = document.getElementById("prog-52w-bar");
-      if (prog52Val && prog52Bar && Number.isFinite(hi52) && Number.isFinite(lo52) && Number.isFinite(closeVal) && hi52 > lo52) {
-        const posPct = Math.max(0, Math.min(100, ((closeVal - lo52) / (hi52 - lo52)) * 100));
-        prog52Val.textContent = `${posPct.toFixed(0)}% of Range`;
-        prog52Bar.style.width = `${Math.max(4, posPct).toFixed(1)}%`;
-      }
-
-      const barsArr = data.bars || [];
-      const closes = barsArr.slice(-24).map((b) => Number(b.close)).filter((n) => Number.isFinite(n));
-      renderSparklineChart("income", "income-sparkline", closes, (s.period_change_pct ?? 0) >= 0 ? "#22C55E" : "#EF4444");
-
-      const vols20 = barsArr.slice(-20).map((b) => Number(b.volume || 0)).filter((v) => v > 0);
-      const progVolVal = document.getElementById("prog-vol-val");
-      const progVolBar = document.getElementById("prog-vol-bar");
-      if (progVolVal && progVolBar && vols20.length >= 2) {
-        const latestVol = vols20[vols20.length - 1];
-        const avgVol = vols20.reduce((a, b) => a + b, 0) / vols20.length;
-        const ratio = avgVol > 0 ? latestVol / avgVol : 1;
-        progVolVal.textContent = `${ratio.toFixed(2)}x`;
-        progVolBar.style.width = `${Math.max(8, Math.min(100, ratio * 50)).toFixed(1)}%`;
-      }
-
-      C.renderCandleChart(document.getElementById("candle-svg"), barsArr, state.symbol, (bar) => {
-        document.getElementById("ro-date").textContent = formatDateDdMmYyyy(bar.date) || "--";
-        document.getElementById("ro-open").textContent = bar.open ?? "--";
-        document.getElementById("ro-high").textContent = bar.high ?? "--";
-        document.getElementById("ro-low").textContent = bar.low ?? "--";
-        document.getElementById("ro-close").textContent = bar.close ?? "--";
-        document.getElementById("ro-vol").textContent = bar.volume != null ? Number(bar.volume).toLocaleString("en-IN") : "--";
-        document.getElementById("ro-sma20").textContent = bar.sma20 ?? "--";
-      });
-
-      await refreshFeePreview();
     } catch (err) {
-      window.analystLab.feedHealth({source:"Request failed"}, false);
-      document.getElementById("active-hero-meta").textContent = "REFRESH FAILED · Previous quote";
-      console.error("Market fetch error", err);
+      data = {symbol, interval, source:"unavailable", error:err.message, bars:[]};
     }
+    if (request !== marketRequest) return;
+    state.symbol = data.symbol || symbol;
+    if (data.error && !data.bars?.length) showGuidanceBanner(data.error);
+    else showGuidanceBanner(null);
+    for (const id of ["ticker-input", "order-symbol", "bt-symbol", "swarm-target"]) {
+      const input = document.getElementById(id);
+      if (input.value === symbol && document.activeElement !== input) input.value = state.symbol;
+    }
+    const orderPx = document.getElementById("order-price");
+    if (document.getElementById("order-symbol").value === state.symbol && document.activeElement !== orderPx) {
+      orderPx.value = data.summary?.last_close?.toFixed(2) ?? "";
+    }
+    renderMarket(data, interval);
+    syncBacktestSizingUi();
+    await refreshFeePreview();
   }
 
+  let feeRequest = 0;
   async function refreshFeePreview() {
+    const request = ++feeRequest;
     const sym = (document.getElementById("order-symbol")?.value || state.symbol || "").trim().toUpperCase();
     const qty = Math.max(1, Number(document.getElementById("order-qty")?.value || 1));
     const price = Math.max(0, Number(document.getElementById("order-price")?.value || 0));
@@ -1240,6 +1218,7 @@
           product: state.product,
         }),
       });
+      if (request !== feeRequest) return;
       const f = res.fees || {};
       const total = Math.max(0.01, Number(f.total || 0));
       state.lastNetCashImpact = Number(res.net_cash_impact || 0);
@@ -1279,7 +1258,7 @@
 
       updateTicketHoldingContext();
     } catch {
-      document.getElementById("fee-total-preview").textContent = "--";
+      if (request === feeRequest) document.getElementById("fee-total-preview").textContent = "--";
     }
   }
 
@@ -2377,6 +2356,7 @@
         document.querySelectorAll("#period-tabs .period-tab").forEach((t) => t.classList.remove("active"));
         tab.classList.add("active");
         positionPeriodSlider();
+        resetSignal();
         state.period = tab.dataset.period;
         state.interval = tab.dataset.interval || "1d";
         saveUiState();
@@ -2427,6 +2407,7 @@
     let orderSymTimer = null;
     document.getElementById("order-symbol").addEventListener("input", (e) => {
       const sym = (e.target.value || "").trim().toUpperCase();
+      document.getElementById("order-price").value = "";
       const pos = (state.portfolio?.positions || []).find(
         (x) => x.symbol === sym || x.symbol.replace(/\.NS$/, "") === sym.replace(/\.NS$/, "")
       );
@@ -2438,7 +2419,7 @@
           try {
             const mkt = await api(`/api/market?symbol=${encodeURIComponent(sym)}&period=5d&interval=1d`);
             const px = mkt?.summary?.last_close;
-            if (px && Number(px) > 0) {
+            if (e.target.value.trim().toUpperCase() === sym && !document.getElementById("order-price").value && Number(px) > 0) {
               document.getElementById("order-price").value = Number(px).toFixed(2);
               refreshFeePreview();
             }
@@ -2622,9 +2603,29 @@
     });
   }
 
+  let signalRequest = 0;
+  function resetSignal() {
+    signalRequest++;
+    state.liveSignalPending = false;
+    state.lastLiveSignal = null;
+    document.getElementById("btn-apply-signal-order").disabled = true;
+    const analyze = document.getElementById("btn-live-signal");
+    analyze.disabled = false;
+    analyze.textContent = "Analyze";
+    document.getElementById("ls-banner").className = "verdict-banner mb-3";
+    const stamp = document.getElementById("ls-verdict-stamp");
+    stamp.className = "verdict-stamp m-0";
+    stamp.textContent = "—";
+    for (const id of ["lab-tracking", "ls-mode-tag", "ls-grounding-tag", "ls-confidence-tag", "ls-levels", "ls-risks", "ls-meta", "ls-agents-grid"]) {
+      document.getElementById(id).textContent = "";
+    }
+    document.getElementById("ls-rationale").textContent = "Run analysis for the selected chart.";
+  }
+
   function renderLiveSignal(sig) {
     if (!sig) return;
     state.lastLiveSignal = sig;
+    const {price} = symbolCurrencyMeta(sig.symbol || state.symbol, sig.snapshot?.fundamentals?.currency);
     const verdict = String(sig.verdict || "hold").toLowerCase();
     const pm = sig.pm || {};
     const snap = sig.snapshot || {};
@@ -2667,18 +2668,23 @@
       confTag.textContent = `Confidence: ${sig.confidence ?? 0}%`;
     }
 
-    const ts = new Date().toLocaleTimeString("en-IN", {
-      timeZone: "Asia/Kolkata", hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit",
-    });
-    const tfLabel = snap.is_intraday ? `${sig.interval || "5m"} RSI ${ci.rsi14 ?? "--"} · 1D RSI ${dt.daily_rsi14 ?? "--"}` : `1D RSI ${dt.daily_rsi14 ?? snap.rsi14 ?? "--"}`;
+    const ts = sig.generated_at ? new Date(sig.generated_at * 1000).toLocaleString("en-IN", {
+      timeZone: "Asia/Kolkata", hour12: false,
+    }) + " IST" : "time unknown";
+    const interval = snap.interval || sig.interval || state.interval;
+    const rsi = interval === "1d" ? ci.rsi14 ?? dt.daily_rsi14 : ci.rsi14;
     const metaEl = document.getElementById("ls-meta");
     if (metaEl) {
-      metaEl.textContent = `${sig.symbol || state.symbol} · ${String(sig.period || state.period).toUpperCase()} (${sig.interval || state.interval}) · Last ₹${snap.last_close ?? "--"} · ${tfLabel} · IST ${ts}`;
+      const labels = [sig.symbol || state.symbol, "Last " + price(snap.last_close), interval + " RSI " + (rsi ?? "—")];
+      if (interval !== "1d") labels.push("1d RSI " + (dt.daily_rsi14 ?? "—"));
+      if (snap.end_date) labels.push("Last bar " + formatDateDdMmYyyy(snap.end_date));
+      labels.push("Analyzed " + ts);
+      metaEl.textContent = labels.join(" · ");
     }
 
     const lvlEl = document.getElementById("ls-levels");
     if (lvlEl) {
-      lvlEl.textContent = `Entry ₹${pm.entry_price ?? "--"} · Stop ₹${pm.stop_loss ?? "--"} · Target ₹${pm.target_price ?? "--"} · Suggested Qty ${pm.suggested_qty ?? 0}`;
+      lvlEl.textContent = `Entry ${price(pm.entry_price)} · Stop ${price(pm.stop_loss)} · Target ${price(pm.target_price)} · Suggested Qty ${pm.suggested_qty ?? 0}`;
     }
 
     const ratEl = document.getElementById("ls-rationale");
@@ -2691,27 +2697,26 @@
 
     const kvsForRole = (role) => {
       if (role === "technical_analyst") {
-        const iv = sig.interval || "5m";
         return [
-          [`${iv} RSI(14)`, ci.rsi14 ?? "--"],
-          ["1D RSI(14)", dt.daily_rsi14 ?? "--"],
-          [`${iv} SMA20`, ci.sma20 != null ? `₹${ci.sma20}` : "--"],
-          ["Supp / Res", `₹${snap.period_low ?? "--"} / ₹${snap.period_high ?? "--"}`],
+          [`${interval} RSI(14)`, rsi ?? "—"],
+          [`${interval} SMA20`, price(ci.sma20)],
+          [`${interval} SMA50`, price(ci.sma50)],
+          ["Low / High", `${price(snap.period_low)} / ${price(snap.period_high)}`],
         ];
       }
       if (role === "valuation_risk_analyst") {
         const peStr = `${fd.trailingPE ?? "--"} / ${fd.forwardPE ?? "--"}`;
         return [
           ["P/E (T / F)", peStr],
-          ["Target Mean", fd.targetMeanPrice != null ? `₹${fd.targetMeanPrice}` : "--"],
+          ["Target Mean", price(fd.targetMeanPrice)],
           ["Held Weight", `${pt.held_weight_pct ?? 0}% (${pt.held_qty ?? 0} sh)`],
           ["Max Buy Cap", `${pt.max_additional_buy_qty ?? 0} sh`],
         ];
       }
       return [
-        ["Entry", pm.entry_price != null ? `₹${pm.entry_price}` : "--"],
-        ["Stop Loss", pm.stop_loss != null ? `₹${pm.stop_loss}` : "--"],
-        ["Target", pm.target_price != null ? `₹${pm.target_price}` : "--"],
+        ["Entry", price(pm.entry_price)],
+        ["Stop Loss", price(pm.stop_loss)],
+        ["Target", price(pm.target_price)],
         ["Action Qty", `${pm.suggested_qty ?? 0} sh`],
       ];
     };
@@ -2743,6 +2748,7 @@
 
   async function loadLiveSignal(forceRefresh = true) {
     if (state.liveSignalPending || (!forceRefresh && ["evaluation","replay"].includes(state.activeDeckTab))) return;
+    const request = ++signalRequest;
     state.liveSignalPending = true;
     const btn = document.getElementById("btn-live-signal");
     if (btn) {
@@ -2760,15 +2766,17 @@
           refresh: forceRefresh,
         }),
       });
+      if (request !== signalRequest) return;
       document.getElementById("lab-tracking").textContent = sig.tracking || "";
       renderLiveSignal(sig);
     } catch (err) {
+      if (request !== signalRequest) return;
       console.error("Live signal error", err);
       const ratEl = document.getElementById("ls-rationale");
       if (ratEl) ratEl.textContent = `Live signal error: ${err.message}`;
     } finally {
-      state.liveSignalPending = false;
-      if (btn) {
+      if (request === signalRequest) state.liveSignalPending = false;
+      if (request === signalRequest && btn) {
         btn.disabled = false;
         btn.textContent = "Analyze";
       }
@@ -3327,7 +3335,7 @@
       if (!act || !act.type) continue;
       if (act.type === "navigate") {
         if (act.symbol && act.symbol !== state.symbol) {
-          await loadMarket(act.symbol, state.period, state.interval);
+          await selectSymbol(act.symbol);
         }
         if (act.view) {
           switchView(act.view);

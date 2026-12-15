@@ -102,7 +102,7 @@ def _build_snapshot(
     sma20 = summary.get("latest_sma20")
     sma50 = summary.get("latest_sma50")
     interval_str = market_payload.get("interval") or "5m"
-    is_intraday = interval_str != "1d"
+    is_intraday = interval_str.endswith(("m", "h"))
 
     # Use last completed bar volume if the forming candle has 0 / tiny volume
     completed_vol = int(summary.get("last_volume") or 0)
@@ -153,6 +153,7 @@ def _build_snapshot(
         ],
         "fundamentals": {
             "sector": fund.get("sector"),
+            "currency": fund.get("currency"),
             "trailingPE": round(float(fund["trailingPE"]), 2) if _is_finite_num(fund.get("trailingPE")) else None,
             "forwardPE": round(float(fund["forwardPE"]), 2) if _is_finite_num(fund.get("forwardPE")) else None,
             "fiftyTwoWeekHigh": round(float(fund["fiftyTwoWeekHigh"]), 2) if _is_finite_num(fund.get("fiftyTwoWeekHigh")) else None,
@@ -191,17 +192,17 @@ def _quantitative_technical(snap: dict[str, Any]) -> dict[str, Any]:
     if px > 0 and sma20:
         if px > sma20:
             score += 25
-            reasons.append(f"price ₹{px} above SMA20 ₹{sma20}")
+            reasons.append(f"price {px} above SMA20 {sma20}")
         else:
             score -= 25
-            reasons.append(f"price ₹{px} below SMA20 ₹{sma20}")
+            reasons.append(f"price {px} below SMA20 {sma20}")
     if sma20 and sma50:
         if sma20 > sma50:
             score += 20
-            reasons.append(f"SMA20 ₹{sma20} > SMA50 ₹{sma50}")
+            reasons.append(f"SMA20 {sma20} > SMA50 {sma50}")
         else:
             score -= 20
-            reasons.append(f"SMA20 ₹{sma20} < SMA50 ₹{sma50}")
+            reasons.append(f"SMA20 {sma20} < SMA50 {sma50}")
     if rsi is not None:
         if rsi < 35:
             score += 25
@@ -227,7 +228,7 @@ def _quantitative_technical(snap: dict[str, Any]) -> dict[str, Any]:
     score = int(_clamp(round(score), -100, 100))
     stance = "buy" if score >= 20 else ("sell" if score <= -20 else "hold")
     if not reasons:
-        reasons.append(f"1D move {d_chg:+.2f}% at ₹{px}")
+        reasons.append(f"1D move {d_chg:+.2f}% at {px}")
     return {
         "role": "technical_analyst",
         "label": "Technical & Trend Agent",
@@ -257,7 +258,7 @@ def _quantitative_fundamental_risk(snap: dict[str, Any]) -> dict[str, Any]:
             score -= 30
         elif upside > 0:
             score += 10
-        reasons.append(f"target ₹{tgt} vs ₹{px} ({upside:+.1f}%)")
+        reasons.append(f"target {tgt} vs {px} ({upside:+.1f}%)")
     if pe is not None:
         if pe <= 22:
             score += 15
@@ -270,7 +271,7 @@ def _quantitative_fundamental_risk(snap: dict[str, Any]) -> dict[str, Any]:
             score += 15
         elif pos_52w >= 92:
             score -= 15
-        reasons.append(f"52W range ₹{lo52}-₹{hi52}")
+        reasons.append(f"52W range {lo52}-{hi52}")
 
     held_wt = float(port.get("held_weight_pct") or 0.0)
     if held_wt >= 9.5:
@@ -325,7 +326,7 @@ def _quantitative_pm(snap: dict[str, Any], tech: dict[str, Any], fund_risk: dict
 
     rationale = (
         f"Technical ({tech['stance'].upper()}, score {tech['score']}) + Valuation/Risk "
-        f"({fund_risk['stance'].upper()}, score {fund_risk['score']}) yield {verdict.upper()} at ₹{px}."
+        f"({fund_risk['stance'].upper()}, score {fund_risk['score']}) yield {verdict.upper()} at {px}."
     )
     risk_note = "Monitor 15% drawdown kill-switch and 10% single-position cap."
     if halted:

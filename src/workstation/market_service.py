@@ -70,6 +70,7 @@ def _find_cached_bars(symbol: str, norm_period: str, interval: str = "1d") -> di
         if not bars:
             continue
         data = dict(data)
+        data["dropped_bars"] = len(data["bars"]) - len(bars)
         data["bars"] = bars
         data["bar_count"] = len(bars)
         data["start_date"] = bars[0]["date"]
@@ -99,6 +100,11 @@ def _find_cached_bars(symbol: str, norm_period: str, interval: str = "1d") -> di
                 merged = True
         if merged:
             bars = [by_date[k] for k in sorted(by_date)]
+            limit = _PERIOD_BAR_LIMITS.get(norm_period)
+            if limit:
+                bars = bars[-limit:]
+            # A merged series no longer has a single retrieval timestamp.
+            chosen_data["fetched_at"] = None
             chosen_data["bars"] = bars
             chosen_data["bar_count"] = len(bars)
             chosen_data["start_date"] = bars[0]["date"]
@@ -125,6 +131,7 @@ def _find_cached_bars(symbol: str, norm_period: str, interval: str = "1d") -> di
         if len(bars) > limit:
             bars = bars[-limit:]
         chosen["bars"] = bars
+        chosen["interval"] = "1d"
         chosen["period"] = norm_period
         chosen["bar_count"] = len(bars)
         if bars:
@@ -255,11 +262,11 @@ def fetch_market_payload(symbol: str, period: str = "6mo", interval: str = "1d",
         "interval": parsed.get("interval", norm_interval),
         "source": source,
         "provider_symbol": parsed.get("provider_symbol", sym),
-        "dropped_bars": max(0, len(parsed.get("bars", [])) - len(clean)),
+        "dropped_bars": parsed.get("dropped_bars", 0) + max(0, len(parsed.get("bars", [])) - len(clean)),
         "fetched_at": parsed.get("fetched_at"),
         "bar_count": len(computed["bars"]),
-        "start_date": parsed.get("start_date") or (clean[0]["date"] if clean else None),
-        "end_date": parsed.get("end_date") or (clean[-1]["date"] if clean else None),
+        "start_date": clean[0]["date"],
+        "end_date": clean[-1]["date"],
         "bars": computed["bars"],
         "summary": computed["summary"],
     }

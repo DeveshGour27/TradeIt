@@ -98,6 +98,7 @@ def _cache_get(key, ttl: int = CACHE_TTL):
                 )
             ]
             if bars:
+                data["dropped_bars"] = len(data["bars"]) - len(bars)
                 data["bars"] = bars
                 data["bar_count"] = len(bars)
                 data["start_date"] = bars[0]["date"]

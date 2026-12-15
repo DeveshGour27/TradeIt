@@ -628,3 +628,27 @@ def test_delisted_hdfc_migration_and_universal_symbol_search(tmp_path):
     bad_mkt = client.get("/api/market?symbol=HDFC.NS").json()
     assert bad_mkt["source"] == "unavailable"
     assert "HDFCBANK.NS" in bad_mkt["error"]
+
+
+def test_market_fallback_reports_actual_interval_and_clean_dates(monkeypatch, tmp_path):
+    import json
+    from src.workstation import market_service
+
+    monkeypatch.setattr(ws_mod, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(market_service.MarketDataTool, "execute", lambda *a, **kw: '{"error":"offline"}')
+    bars = [
+        {"date": "2026-11-22", "close": None},
+        {"date": "2026-11-23", "open": 10, "high": 12, "low": 9, "close": 11},
+        {"date": "2026-11-24", "open": 11, "high": 13, "low": 9, "close": 12},
+        {"date": "2026-11-25", "close": None},
+    ]
+    (tmp_path / "daily.json").write_text(json.dumps({
+        "symbol": "RELIANCE.NS", "period": "1mo", "bars": bars,
+    }))
+    result = market_service.fetch_market_payload("RELIANCE.NS", period="1d", interval="5m")
+    assert result["interval"] == "1d"
+    assert result["source"] == "disk_cache_sliced"
+    assert result["dropped_bars"] == 2
+    assert result["start_date"] == "2026-11-23"
+    assert result["end_date"] == "2026-11-24"
+    assert result["summary"]["latest_rsi14"] is None
