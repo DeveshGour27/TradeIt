@@ -94,9 +94,9 @@
       } else if (["trading", "research", "assistant"].includes(saved.activeView)) {
         state.activeView = saved.activeView;
       }
-      if (["live-signal", "backtest", "swarm"].includes(urlDeck)) {
+      if (["live-signal", "backtest", "swarm", "evaluation", "replay"].includes(urlDeck)) {
         state.activeDeckTab = urlDeck;
-      } else if (["live-signal", "backtest", "swarm"].includes(saved.activeDeckTab)) {
+      } else if (["live-signal", "backtest", "swarm", "evaluation", "replay"].includes(saved.activeDeckTab)) {
         state.activeDeckTab = saved.activeDeckTab;
       }
       state.darkMode = Boolean(saved.darkMode);
@@ -144,9 +144,28 @@
     positionSliderInContainer("#audit-filter-tabs", "audit-pill-slider", ".audit-tab.active", 3);
   }
 
+  let deferredTerminal = false;
+
+  function loadTerminalData() {
+    return Promise.all([
+      loadPortfolio(),
+      loadLedger(),
+      loadWatchlist(true),
+      loadMarket(state.symbol, state.period, state.interval),
+    ]);
+  }
+
   function switchDeckTab(tabName, opts = {}) {
-    const valid = ["live-signal", "backtest", "swarm"].includes(tabName) ? tabName : "live-signal";
+    const valid = ["live-signal", "backtest", "swarm", "evaluation", "replay"].includes(tabName) ? tabName : "live-signal";
+    const leavingLab = ["evaluation","replay"].includes(state.activeDeckTab) && valid === "live-signal";
     state.activeDeckTab = valid;
+    if (deferredTerminal && valid !== "replay") {
+      deferredTerminal = false;
+      loadTerminalData();
+    }
+    if (leavingLab && document.getElementById("ls-auto-sync")?.checked) loadLiveSignal(false);
+    document.getElementById("view-research").classList.toggle("lab-open", ["evaluation","replay"].includes(valid));
+    if (valid === "evaluation") window.analystLab.open();
 
     document.querySelectorAll(".deck-pane").forEach((pane) => {
       const on = pane.dataset.deckPane === valid;
@@ -162,6 +181,8 @@
       }
     });
 
+    if (valid === "replay" && state.activeView === "research") window.marketReplay.open();
+    else window.marketReplay.hide();
     if (opts.scroll) {
       document.getElementById("analytical-deck")?.scrollIntoView({ behavior: "smooth", block: "start" });
     }
@@ -190,6 +211,7 @@
     if (state.activeView === target && !opts.force) return;
     const prev = state.activeView;
     state.activeView = target;
+    if (target !== "research") window.marketReplay.hide();
 
     const views = {
       research: document.getElementById("view-research"),
@@ -233,7 +255,7 @@
 
     if (target === "research") {
       if (mainTitle) mainTitle.textContent = "Market Structure & Research Lab";
-      if (mainSub) mainSub.textContent = "Single-symbol NSE, BSE, Index & Global analysis, Time-Machine backtester, Swarm committee & Agentic AI Workstation.";
+      if (mainSub) mainSub.textContent = "Single-symbol NSE, BSE, Index & Global analysis, strategy backtests, Swarm committee & Agentic AI Workstation.";
       if (watchBar) watchBar.classList.remove("d-none");
       requestAnimationFrame(() => positionPeriodSlider());
     } else if (target === "trading") {
@@ -275,6 +297,8 @@
         "live-signal": "sidebar-link-terminal",
         backtest: "sidebar-link-backtest",
         swarm: "sidebar-link-swarm",
+        evaluation: "sidebar-link-evaluation",
+        replay: "sidebar-link-replay",
       };
       const id = deckMap[state.activeDeckTab] || "sidebar-link-terminal";
       document.getElementById(id)?.classList.add("active");
@@ -470,6 +494,10 @@
       });
     }
 
+    document.querySelectorAll(".lab-link").forEach(link => link.addEventListener("click", () => {
+      window.analystLab.recorded();
+      switchDeckTab("evaluation", { scroll: true });
+    }));
     document.querySelectorAll("#sidebar [data-nav-view]").forEach((link) => {
       link.addEventListener("click", (e) => {
         e.preventDefault();
@@ -503,6 +531,12 @@
     const res = await fetch(url, opts);
     if (!res.ok) {
       const text = await res.text();
+      if (url === "/api/chat/strategy-lab" || url === "/api/chat/send") {
+        let detail;
+        try { detail = JSON.parse(text).detail; } catch { /* Non-JSON server failure */ }
+        if (typeof detail === "string") throw new Error(detail);
+        if (Array.isArray(detail)) throw new Error(detail.map(e => e.msg).join(" · "));
+      }
       throw new Error(`${res.status}: ${text}`);
     }
     return res.json();
@@ -1084,13 +1118,7 @@
       if (activeBadge) activeBadge.textContent = state.symbol;
       const exchBadge = document.getElementById("active-sym-exchange");
       if (exchBadge) exchBadge.textContent = inferExchangeBadge(state.symbol);
-      const tsStr = new Date().toLocaleTimeString("en-IN", {
-        timeZone: "Asia/Kolkata",
-        hour12: false,
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-      });
+      const tsStr = window.analystLab.feedHealth(data, isNseLiveSession());
       document.getElementById("market-source-tag").textContent = `source: ${data.source || "--"} · ${tsStr}`;
       document.getElementById("ro-sym").textContent = state.symbol;
 
@@ -1100,7 +1128,7 @@
       const heroChgEl = document.getElementById("hero-day-change");
       const heroMetaEl = document.getElementById("active-hero-meta");
       if (heroMetaEl) {
-        const srcLabel = data.source === "yfinance" ? "LIVE MARKET" : String(data.source || "CACHE").toUpperCase().replace(/_/g, " ");
+        const srcLabel = data.source === "yfinance" ? "YAHOO" : String(data.source || "CACHE").toUpperCase().replace(/_/g, " ");
         heroMetaEl.textContent = `${srcLabel} · ${tsStr} IST`;
       }
       if (s.last_close != null) {
@@ -1190,6 +1218,8 @@
 
       await refreshFeePreview();
     } catch (err) {
+      window.analystLab.feedHealth({source:"Request failed"}, false);
+      document.getElementById("active-hero-meta").textContent = "REFRESH FAILED · Previous quote";
       console.error("Market fetch error", err);
     }
   }
@@ -1278,9 +1308,7 @@
 
       if (res.status === "filled") {
         const isSell = res.side === "SELL";
-        const netCashImpact = isSell
-          ? res.qty * res.exec_price - res.total_fees
-          : res.qty * res.exec_price + res.total_fees;
+        const netCashImpact = res.net_cash_impact;
         const timeStr = new Date().toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
         fb.innerHTML = `
@@ -1626,7 +1654,7 @@
           const pnl = Number(m.net_pnl || 0);
           fb.classList.add("visible", "ok");
           fb.textContent =
-            `TIME-MACHINE COMPLETE: ${m.symbol || payload.symbol} (${m.period || payload.period} · ${m.strategy || payload.strategy}) ` +
+            `BACKTEST COMPLETE: ${m.symbol || payload.symbol} (${m.period || payload.period} · ${m.strategy || payload.strategy}) ` +
             `· Net ${pnl >= 0 ? "+" : ""}₹${pnl.toFixed(2)} (${m.total_return_pct ?? 0}%) · Sharpe ${m.sharpe_ratio ?? 0} · ` +
             `${m.total_trades ?? 0} fills · Fees ₹${m.total_fees_inr ?? 0}`;
         }
@@ -1720,6 +1748,10 @@
     const pipe = document.getElementById("swarm-pipeline");
     const cfg = _presetsDetail[presetName];
     if (!pipe) return;
+    if (presetName === "auto") {
+      pipe.textContent = "Chooses a debate, strategy study or public risk review from your question.";
+      return;
+    }
     if (!cfg || !cfg.roles) {
       pipe.innerHTML = '<span class="panel-meta">Loading preset pipeline...</span>';
       return;
@@ -1731,7 +1763,7 @@
       const arrow = idx < cfg.roles.length - 1 ? '<span class="pipe-arrow">→</span>' : "";
       return `
         <div class="pipe-node ${cls}">
-          <span>${idx + 1}. ${r.name}</span>
+          <span>${idx + 1}. ${escapeHtml(r.name)}</span>
           <span style="color:var(--ink-muted); font-size:0.68rem;">${r.tools.length ? `${r.tools.length} tools` : "handoff only"}</span>
         </div>
         ${arrow}
@@ -1890,6 +1922,14 @@
 
     document.getElementById("verdict-meta").textContent =
       `${m.preset || "committee"} · ${m.target || "--"} (${run.run_id})`;
+    const plan = m.plan || {};
+    const details = document.getElementById("research-evidence");
+    const lines = [plan.route_reason || "Saved committee", ...Object.entries(plan.permissions || {})
+      .map(([role, tools]) => role + " · " + (tools.join(", ") || "Synthesis only"))];
+    for (const claim of gr.claims || []) {
+      lines.push(String(claim.value) + " → " + (claim.sources.join(", ") || "Unsupported"));
+    }
+    details.textContent = lines.join("\n");
     const rawReport = (run.answer_md || m.pm_report || "No PM report generated.").trim();
     const cleanedReport = rawReport.replace(/^\*{0,2}recommendation\*{0,2}\s*[:=-]\s*\*{0,2}(?:buy|sell|hold)\b[^\n]*\n*/i, "").trim();
     document.getElementById("verdict-summary").innerHTML = formatEditorialReportHtml(cleanedReport || rawReport);
@@ -1963,13 +2003,15 @@
       await api("/swarm", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ preset, target, market: "IN" }),
+        body: JSON.stringify({ preset, target, market: "IN",
+          include_audit: preset === "risk_audit" && document.getElementById("audit-permission").checked }),
       });
+      document.getElementById("audit-permission").checked = false;
       state.selectedSwarmRunId = null;
       state.swarmRunning = true;
       pollSwarmStatus(preset, btn);
     } catch (err) {
-      console.error("Swarm launch error", err);
+      document.getElementById("swarm-pipeline").textContent = err.message || "Committee launch failed";
       btn.disabled = false;
       btn.innerHTML = '<i class="bi bi-people-fill"></i> Convene Swarm';
     }
@@ -2452,6 +2494,8 @@
     });
 
     document.getElementById("swarm-preset").addEventListener("change", (e) => {
+      document.getElementById("audit-permission").checked = false;
+      document.getElementById("audit-access").hidden = e.target.value !== "risk_audit";
       renderPipelineForPreset(e.target.value);
       updateCustomCatalogDeleteButtons();
     });
@@ -2532,7 +2576,7 @@
     assistantForm?.addEventListener("submit", (e) => {
       e.preventDefault();
       const val = assistantInp?.value || "";
-      if (val.trim()) {
+      if (val.trim() && !state.assistantBusy) {
         assistantInp.value = "";
         assistantInp.style.height = "auto";
         sendAssistantMessage(val);
@@ -2698,7 +2742,7 @@
   }
 
   async function loadLiveSignal(forceRefresh = true) {
-    if (state.liveSignalPending) return;
+    if (state.liveSignalPending || (!forceRefresh && ["evaluation","replay"].includes(state.activeDeckTab))) return;
     state.liveSignalPending = true;
     const btn = document.getElementById("btn-live-signal");
     if (btn) {
@@ -2716,6 +2760,7 @@
           refresh: forceRefresh,
         }),
       });
+      document.getElementById("lab-tracking").textContent = sig.tracking || "";
       renderLiveSignal(sig);
     } catch (err) {
       console.error("Live signal error", err);
@@ -2790,7 +2835,7 @@
       Object.entries(presetsMap).forEach(([k, v]) => {
         _presetsDetail[k] = v;
       });
-      swSel.innerHTML = Object.entries(presetsMap)
+      swSel.innerHTML = '<option value="auto">Auto — choose by research question</option>' + Object.entries(presetsMap)
         .map(([k, v]) => `<option value="${escapeHtml(k)}">${escapeHtml(k)} — ${escapeHtml(v.description || "")}</option>`)
         .join("");
       if (prevSw && presetsMap[prevSw]) swSel.value = prevSw;
@@ -2889,10 +2934,20 @@
     });
   }
 
+  const strategyLab = window.createStrategyLab(escapeHtml, sendAssistantMessage);
+
+  const hypotheses = window.createHypotheses(escapeHtml, strategyLab, () => state.portfolio?.positions || []);
+  document.getElementById("ph-ledger").onclick = () => {
+    switchView("assistant");
+    hypotheses.show(true);
+  };
+
   function renderProposalHtml(msg) {
+    if (msg.hypothesis) return hypotheses.card(msg.hypothesis, msg.ts);
+    if (msg.lab) return strategyLab.card(msg);
     let html = "";
     const ps = msg.pending_strategy;
-    if (ps && ps.status === "awaiting_confirmation") {
+    if (ps && !ps.lab && ps.status === "awaiting_confirmation") {
       const rules = ps.parameters || (ps.draft && ps.draft.rules) || ps.rules || {};
       const mode = String(rules.entry_mode || "custom");
       const rsiPeriod = rules.rsi_period ?? 14;
@@ -2968,6 +3023,41 @@
     }
   }
 
+  function inspector(run) {
+    if (!run) return "";
+    const steps = run.plan?.steps || [];
+    const tools = (run.tools || []).map(t => ({...t, label:t.tool, detail:t.outcome + " · " + t.ms + " ms"}));
+    const events = (run.events || []).map(e => ({...e, label:e.event.replaceAll("_"," "), detail:""}));
+    const timeline = [...tools,...events].sort((a,b) => a.iter-b.iter);
+    const notes = run.memory || [];
+    return `<details class="agent-inspector">
+      <summary>Execution · ${escapeHtml(run.status)} · ${tools.length} ${tools.length === 1 ? "tool" : "tools"} · ${run.seconds}s</summary>
+      <p>${escapeHtml(run.model || "No model")} · ${run.iterations} ${run.iterations === 1 ? "iteration" : "iterations"} · ${run.estimated ? "≈" : ""}${run.tokens} tokens · ${run.retries} retries
+        ${run.model_status ? " · Model outcome " + escapeHtml(run.model_status) : ""}</p>
+      <strong>${escapeHtml(run.plan?.intent || "direct")} · ${run.total ? run.matched + "/" + run.total + " numeric claims supported" : "No numeric claims"}</strong>
+      ${steps.map(s => `<div>${s.done ? "✓" : "○"} ${escapeHtml(s.task)} · ${escapeHtml(s.tool)}</div>`).join("")}
+      ${timeline.map(t => `<div class="agent-line"><span>${t.iter} · ${escapeHtml(t.label)}</span><span>${escapeHtml(t.detail)}</span></div>`).join("")}
+      ${notes.length ? "<strong>Earlier research in this chat</strong>" : ""}
+      ${notes.map(n => `<div>${escapeHtml(n.day)} · ${escapeHtml(n.question)}</div>`).join("")}
+    </details>`;
+  }
+
+  async function showAgentProgress(id) {
+    const target = document.querySelector("#assistant-pending-row span");
+    if (!target) return;
+    try {
+      const p = await api("/api/chat/progress/" + id);
+      if (!p.phase) return;
+      const labels = {plan:"Planning research", iter_start:"Reviewing evidence", tool_calls:"Running tools",
+        tool_result:"Checking tool results", replan:"Filling research gaps", grounding_retry:"Correcting figures",
+        plan_progress:"Checking coverage", final_synthesis:"Preparing answer"};
+      const total = p.steps?.length || 0;
+      const done = total - (p.remaining?.length ?? total);
+      target.textContent = [labels[p.phase] || "Checking evidence", total ? done + "/" + total + " steps" : "",
+        p.phase === "tool_calls" ? p.tools?.join(", ") : ""].filter(Boolean).join(" · ");
+    } catch { /* The final answer carries the complete report. */ }
+  }
+
   function renderSingleAssistantMsg(m, isStreamingTarget = false) {
     if (m.role === "user") {
       return `<div class="assistant-msg user">${escapeHtml(m.content || "")}</div>`;
@@ -2976,7 +3066,7 @@
     const pillsHtml = pills.length
       ? `<div class="assistant-tools-row">${pills.map((p) => `<span class="assistant-tool-pill"><i class="bi bi-check2-circle"></i> ${escapeHtml(p)}</span>`).join("")}</div>`
       : "";
-    const proposalHtml = renderProposalHtml(m);
+    const proposalHtml = renderProposalHtml(m) + inspector(m.execution);
     if (isStreamingTarget) {
       return `
         <div class="assistant-msg assistant">
@@ -3056,6 +3146,8 @@
     if (!list) return Promise.resolve();
 
     const arr = Array.isArray(messages) ? messages : [];
+    strategyLab.sync(arr, state.assistantSessionId);
+    hypotheses.sync(arr, state.assistantSessionId);
     state.assistantHasMessages = arr.length > 0;
     setAssistantWorkspaceState(state.assistantHasMessages);
     if (!arr.length) {
@@ -3251,9 +3343,12 @@
     }
   }
 
-  async function sendAssistantMessage(text) {
+  async function sendAssistantMessage(text, test = null) {
     const msg = (text || "").trim();
     if (!msg || state.assistantBusy) return;
+    const lab = strategyLab.request(msg, test);
+    const portfolioMode = !lab && hypotheses.active();
+    const session = state.assistantSessionId;
     state.assistantBusy = true;
     setAssistantWorkspaceState(true);
 
@@ -3279,41 +3374,47 @@
       list.scrollTop = list.scrollHeight;
     }
 
+    const progressId = !lab && !portfolioMode && window.crypto?.randomUUID?.();
+    const poll = progressId && setInterval(() => showAgentProgress(progressId), 850);
     try {
-      const res = await api("/api/chat/send", {
+      const res = await api(lab ? "/api/chat/strategy-lab" : "/api/chat/send", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           session_id: state.assistantSessionId || null,
           message: msg,
-          symbol: "",
-          period: state.period,
+          ...(lab || {portfolio_mode: portfolioMode, progress_id: progressId || null, symbol: "", period: state.period}),
         }),
       });
+      if (session !== state.assistantSessionId) return;
       state.assistantSessionId = res.session_id || state.assistantSessionId;
       saveUiState();
       if (res.threads) renderSidebarRecentThreads(res.threads);
       if (statusPill) {
         const gr = res.grounding || {};
         statusPill.className = gr.verified === false ? "badge-table danger" : "badge-table success";
-        statusPill.textContent = gr.total > 0 ? `GROUNDED (${gr.matched}/${gr.total})` : "AGENT READY";
+        statusPill.textContent = gr.total > 0 ? `${gr.verified ? "GROUNDED" : "UNVERIFIED"} (${gr.matched}/${gr.total})` : "AGENT READY";
       }
       await renderAssistantMessages(res.messages || [], res.title || "New Chat", { animateLast: true });
       await applyAssistantUiActions(res.ui_actions);
       syncSidebarActive();
     } catch (err) {
+      if (session !== state.assistantSessionId) return;
+      if ((lab || portfolioMode) && !test && !document.getElementById("assistant-input").value) document.getElementById("assistant-input").value = msg;
       document.getElementById("assistant-pending-row")?.remove();
       if (list) {
         const errDiv = document.createElement("div");
         errDiv.className = "assistant-msg assistant";
         errDiv.innerHTML = `<div class="assistant-msg-body text-danger">Assistant error: ${escapeHtml(err.message)}</div>`;
         list.appendChild(errDiv);
+        list.scrollTop = list.scrollHeight;
       }
       if (statusPill) {
         statusPill.className = "badge-table danger";
         statusPill.textContent = "ERROR";
       }
     } finally {
+      clearInterval(poll);
       state.assistantBusy = false;
       if (sendBtn) sendBtn.disabled = false;
     }
@@ -3378,11 +3479,9 @@
     updateIstClock();
     setInterval(updateIstClock, 15000);
 
+    deferredTerminal = state.activeView === "research" && state.activeDeckTab === "replay";
     await Promise.all([
-      loadPortfolio(),
-      loadLedger(),
-      loadWatchlist(true),
-      loadMarket(state.symbol, state.period, state.interval),
+      deferredTerminal ? Promise.resolve() : loadTerminalData(),
       loadBacktestRuns(),
       loadSwarmPresetsAndHistory(),
       loadAssistantCatalog(),
@@ -3392,7 +3491,7 @@
 
     if (state.liveRefreshTimer) clearInterval(state.liveRefreshTimer);
     state.liveRefreshTimer = setInterval(() => {
-      if (document.hidden || state.halted || !isNseLiveSession()) return;
+      if (document.hidden || state.halted || state.activeDeckTab === "replay" || !isNseLiveSession()) return;
       refreshLiveTerminal(true).catch(() => {});
     }, 20000);
   }

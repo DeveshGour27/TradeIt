@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 from typing import Any
+import threading
 
 from fastapi import APIRouter, HTTPException, Query
 
+from src.chatbot.hypotheses import hypothesis_turn, is_hypothesis
+from src.chatbot.strategy_lab import LabRequest, lab_turn
 from src.chatbot.agent import confirm_assistant_action, run_assistant_turn
 from src.chatbot.schemas import (
     AssistantConfirmRequest,
@@ -54,10 +57,39 @@ def api_assistant_delete_thread(session_id: str) -> dict[str, Any]:
     return delete_assistant_thread(session_id)
 
 
+_progress: dict[str, dict] = {}
+_progress_lock = threading.Lock()
+
+
+@router.get("/chat/progress/{progress_id}")
+def progress(progress_id: str):
+    with _progress_lock:
+        return dict(_progress.get(progress_id, {}))
+
+
 @router.post("/chat/send")
 def api_assistant_send(req: AssistantSendRequest) -> dict[str, Any]:
+    key = req.progress_id
+
+    def update(event, data):
+        if key:
+            with _progress_lock:
+                snapshot = _progress.setdefault(key, {})
+                snapshot["phase"] = event
+                if "iter" in data:
+                    snapshot["iteration"] = data["iter"]
+                if "steps" in data:
+                    snapshot["steps"] = data["steps"]
+                if "remaining" in data:
+                    snapshot["remaining"] = data["remaining"]
+                if "tools" in data:
+                    snapshot["tools"] = data["tools"]
+
     try:
+        if req.portfolio_mode or is_hypothesis(req.message):
+            return hypothesis_turn(req.session_id, req.message)
         return run_assistant_turn(
+            progress=update,
             session_id=req.session_id,
             message=req.message,
             symbol=req.symbol,
@@ -65,6 +97,10 @@ def api_assistant_send(req: AssistantSendRequest) -> dict[str, Any]:
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        if key:
+            with _progress_lock:
+                _progress.pop(key, None)
 
 
 @router.post("/chat/confirm-action")
@@ -75,5 +111,26 @@ def api_assistant_confirm(req: AssistantConfirmRequest) -> dict[str, Any]:
             action_type=req.action_type,
             proposal_id=req.proposal_id,
         )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/evaluation/agent")
+def agent_evaluation():
+    from src.agent.evaluation import aggregate
+    from src.chatbot.store import recent_executions
+    return aggregate(recent_executions())
+
+
+@router.post("/evaluation/agent/benchmark")
+def agent_benchmark():
+    from src.agent.evaluation import benchmark
+    return benchmark()
+
+
+@router.post("/chat/strategy-lab")
+def strategy_lab(req: LabRequest):
+    try:
+        return lab_turn(req)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

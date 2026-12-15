@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional
 
 from src.agent.loop import AgentLoop
 from src.agent.tool_loading import prepare_catalog
-from src.tools.base import ToolCatalog, BaseTool
+from src.tools.base import ToolCatalog
 
 
 class WorkerResult:
@@ -24,50 +24,15 @@ class WorkerResult:
         self.run_dir: Optional[Path] = None
 
 
-def build_scoped_catalog(tool_names: List[str], extra_tools: Optional[List[BaseTool]] = None) -> ToolCatalog:
-    """Build a ToolCatalog containing only the named tools."""
-    from src.tools.market import MarketDataTool
-    from src.tools.stock_fundamentals import StockFundamentalsTool
-    from src.tools.backtest import BacktestTool
-    from src.tools.fileio import ReadFileTool, WriteFileTool
-    from src.tools.load_skill import LoadSkillTool
-    from src.tools.paper_trade import PaperTradeTool, PaperAuditLogTool
-    from src.tools.bash_tool import BashTool
-    from src.tools.web_search import WebSearchTool
-    from src.tools.web_reader import WebReaderTool
-    from src.tools.fred_macro import FredMacroTool
-    from src.tools.swarm import SwarmTool
+def build_scoped_catalog(tool_names: List[str], *, root=None, cache=None, private=False) -> ToolCatalog:
+    from src.swarm.research import research_tools
 
-    cat = ToolCatalog()
-    all_tools = {
-        "market_data": MarketDataTool(),
-        "stock_fundamentals": StockFundamentalsTool(),
-        "backtest": BacktestTool(),
-        "read_file": ReadFileTool(),
-        "write_file": WriteFileTool(),
-        "load_skill": LoadSkillTool(),
-        "paper_trade": PaperTradeTool(),
-        "paper_audit_log": PaperAuditLogTool(),
-        "bash": BashTool(),
-        "web_search": WebSearchTool(),
-        "web_reader": WebReaderTool(),
-        "fred_macro": FredMacroTool(),
-        "swarm": SwarmTool(),
-    }
-
+    tools = research_tools(root, cache)
+    catalog = ToolCatalog()
     for name in tool_names:
-        if name in all_tools:
-            cat.register(all_tools[name])
-
-    if "load_tools" not in cat.tool_names:
-        from src.agent.tool_loading import LoadToolsTool
-        cat.register(LoadToolsTool(cat))
-
-    if extra_tools:
-        for t in extra_tools:
-            cat.register(t)
-
-    return prepare_catalog(cat)
+        if name in tools and (name != "paper_audit_log" or private):
+            catalog.register(tools[name])
+    return prepare_catalog(catalog)
 
 
 def run_role(worker_id: str, role_name: str, system_prompt: str,
@@ -75,14 +40,14 @@ def run_role(worker_id: str, role_name: str, system_prompt: str,
              gateway, max_iterations: int = 8,
              event_callback=None, cancel_event=None,
              base_run_dir: Optional[Path] = None,
-             worker_timeout: float = 90.0) -> WorkerResult:
+             worker_timeout: float = 90.0, cache=None, private=False) -> WorkerResult:
     """Run a single AgentLoop role with a per-worker timeout."""
     from src.core.state import RunStateStore
     from src.core.grounding import grounding_check
 
-    catalog = build_scoped_catalog(tool_names)
     if base_run_dir is None:
         base_run_dir = RunStateStore().create_run_dir()
+    catalog = build_scoped_catalog(tool_names, root=base_run_dir / "artifacts", cache=cache, private=private)
     worker_dir = base_run_dir / worker_id
     worker_dir.mkdir(parents=True, exist_ok=True)
 
@@ -93,6 +58,8 @@ def run_role(worker_id: str, role_name: str, system_prompt: str,
         max_iterations=max_iterations,
         event_callback=event_callback,
         cancel_event=worker_cancel,
+        token_budget=16000,
+        evidence_dir=base_run_dir,
     )
 
     result = WorkerResult(role_name)
@@ -154,6 +121,8 @@ def run_role(worker_id: str, role_name: str, system_prompt: str,
         result.success = res.get("status") == "success"
         if res.get("run_dir"):
             result.run_dir = Path(res["run_dir"])
+        if any(event.get("event") == "token_budget_exhausted" for event in result.trace):
+            result.error = "Worker token budget exhausted"
         if res.get("error"):
             result.error = res.get("error")
 

@@ -222,8 +222,9 @@ class MarketDataTool(BaseTool):
         if not force_refresh:
             cached = _cache_get(key, ttl=ttl)
             if cached:
-                return json.dumps(cached)
+                return json.dumps({**cached, "source": "disk_cache"})
         try:
+            provider_symbol = sym
             t = yf.Ticker(sym)
             try:
                 df = t.history(period=norm_period, interval=norm_interval)
@@ -246,6 +247,7 @@ class MarketDataTool(BaseTool):
                 if df_ns is not None and len(df_ns) > (len(df) if df is not None else 0):
                     df = df_ns
                     t = t_ns
+                    provider_symbol = ns_fallback
             records = _df_to_records(df, interval=norm_interval) if df is not None else []
             if norm_interval == "1d":
                 records = _patch_latest_daily_bar(t, records)
@@ -253,6 +255,7 @@ class MarketDataTool(BaseTool):
                 return json.dumps({"error": f"no data for {sym}", "period": norm_period})
             out = {
                 "symbol": sym,
+                "provider_symbol": provider_symbol,
                 "period": norm_period,
                 "interval": norm_interval,
                 "bar_count": len(records),

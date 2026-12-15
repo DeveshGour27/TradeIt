@@ -33,7 +33,7 @@ def load_artifacts(run_dir: Path) -> dict:
     return artifacts
 
 
-def _extract_numbers(text: str) -> list[float]:
+def _clean_report(text: str) -> str:
     """Extract numeric financial claims from text while ignoring dates, times, window labels, and list bullets."""
     cleaned = re.sub(r"\b\d{4}-\d{2}-\d{2}\b", " ", text or "")
     cleaned = re.sub(r"\b\d{1,2}/\d{1,2}/\d{2,4}\b", " ", cleaned)
@@ -41,14 +41,7 @@ def _extract_numbers(text: str) -> list[float]:
     cleaned = re.sub(r"\b52[- ]?(?:week|wk|w)\b", " ", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\b(?:nifty\s*50|sensex\s*30|bse\s*500|rsi[- (]*14\)?|sma[- ]?(?:20|50|200))\b", " ", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"(?m)^\s*\d+[.)]\s+", " ", cleaned)
-    raw_nums = re.findall(r"-?\d+(?:,\d{2,3})*(?:\.\d+)?(?:e[+-]?\d+)?", cleaned)
-    out: list[float] = []
-    for raw in raw_nums:
-        try:
-            out.append(float(raw.replace(",", "")))
-        except ValueError:
-            continue
-    return out
+    return re.sub(r"\b\d+(?:mo|y|d|m|D)\b", "", cleaned)
 
 
 def _collect_artifact_scalars(obj: object, out: list[float]) -> None:
@@ -88,7 +81,16 @@ def _read_json_list(path: Path) -> list:
         return []
 
 
-def record_tool_artifacts(run_dir: Path | None, tool_name: str, raw_content: str) -> None:
+def merge_evidence(metrics: dict, incoming: dict) -> None:
+    """Preserve independent symbols while replacing a refreshed snapshot as a unit."""
+    for key, value in incoming.items():
+        if key in ("market", "fundamentals") and isinstance(value, dict):
+            metrics.setdefault(key, {}).update(value)
+        else:
+            metrics[key] = value
+
+
+def record_tool_artifacts(run_dir: Path | None, tool_name: str, raw_content: str, args: dict | None = None) -> None:
     """Persist numeric scalars & audit records from executed tools into run_dir/artifacts/."""
     if run_dir is None or not run_dir.exists() or not raw_content:
         return
@@ -136,35 +138,43 @@ def record_tool_artifacts(run_dir: Path | None, tool_name: str, raw_content: str
                 wrote_metrics = True
 
     elif tool_name == "stock_fundamentals":
+        # The provider can omit the ticker. Scope derived numbers to the actual request.
+        from src.trading.ticker import normalize
+        target = (args or {}).get("symbol") or data.get("symbol")
+        fund_metrics = metrics
+        if target:
+            ticker = normalize(target)
+            section = (args or {}).get("section", "info")
+            fund_metrics = metrics.setdefault(f"fund_{ticker}_{section}", {})
         for k, v in data.items():
             if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)):
-                metrics[f"fund_{k}"] = float(v)
+                fund_metrics[f"fund_{k}"] = float(v)
                 wrote_metrics = True
         mcap = data.get("marketCap")
         if isinstance(mcap, (int, float)) and math.isfinite(float(mcap)) and float(mcap) > 0:
-            metrics["fund_marketCap_cr"] = round(float(mcap) / 1e7, 2)
-            metrics["fund_marketCap_lakh_cr"] = round(float(mcap) / 1e12, 2)
+            fund_metrics["fund_marketCap_cr"] = round(float(mcap) / 1e7, 2)
+            fund_metrics["fund_marketCap_lakh_cr"] = round(float(mcap) / 1e12, 2)
             wrote_metrics = True
         dy = data.get("dividendYield")
         if isinstance(dy, (int, float)) and math.isfinite(float(dy)):
-            metrics["fund_dividendYield_pct"] = round(float(dy) * 100.0, 2) if float(dy) < 0.05 else round(float(dy), 2)
+            fund_metrics["fund_dividendYield_pct"] = round(float(dy) * 100.0, 2) if float(dy) < 0.05 else round(float(dy), 2)
             wrote_metrics = True
         cur_p = data.get("currentPrice")
         tgt_p = data.get("targetMeanPrice")
         hi52 = data.get("fiftyTwoWeekHigh")
         if isinstance(cur_p, (int, float)) and float(cur_p) > 0:
             if isinstance(tgt_p, (int, float)) and float(tgt_p) > 0:
-                metrics["fund_upside_pct"] = round(((float(tgt_p) - float(cur_p)) / float(cur_p)) * 100.0, 2)
+                fund_metrics["fund_upside_pct"] = round(((float(tgt_p) - float(cur_p)) / float(cur_p)) * 100.0, 2)
             if isinstance(hi52, (int, float)) and float(hi52) > 0:
-                metrics["fund_drawdown_52w_pct"] = round(((float(hi52) - float(cur_p)) / float(hi52)) * 100.0, 2)
+                fund_metrics["fund_drawdown_52w_pct"] = round(((float(hi52) - float(cur_p)) / float(hi52)) * 100.0, 2)
             wrote_metrics = True
         if isinstance(data.get("data"), dict):
             stmt_nums: list[float] = []
             _collect_artifact_scalars(data["data"], stmt_nums)
             if stmt_nums:
                 cr_nums = [round(v / 1e7, 2) for v in stmt_nums if abs(v) >= 1e7]
-                existing_stmt = metrics.get("fund_stmt_values") or []
-                metrics["fund_stmt_values"] = (list(existing_stmt) + stmt_nums[:80] + cr_nums[:80])[-160:]
+                existing_stmt = fund_metrics.get("fund_stmt_values") or []
+                fund_metrics["fund_stmt_values"] = (list(existing_stmt) + stmt_nums[:80] + cr_nums[:80])[-160:]
                 wrote_metrics = True
 
     elif tool_name == "paper_audit_log":
@@ -185,7 +195,13 @@ def record_tool_artifacts(run_dir: Path | None, tool_name: str, raw_content: str
             audit_entries.append({"event": "ORDER", "detail": data})
             wrote_audit = True
 
-    elif tool_name == "backtest":
+    elif tool_name == "fetch_mentioned_data":
+        merge_evidence(metrics, {k: data[k] for k in ("market", "fundamentals", "portfolio") if k in data})
+        wrote_metrics = True
+    elif tool_name in ("backtest", "run_backtest_action"):
+        if data.get("metrics"):
+            metrics.update(data["metrics"])
+            wrote_metrics = True
         bt_dir = data.get("run_dir")
         if isinstance(bt_dir, str) and bt_dir:
             bt_path = Path(bt_dir)
@@ -210,10 +226,12 @@ def merge_artifact_dirs(source_dirs: list[Path | None], dest_dir: Path) -> None:
             continue
         m = _read_json_dict(sdir / "artifacts" / "metrics.json") or _read_json_dict(sdir / "metrics.json")
         if m:
-            merged_metrics.update(m)
+            merge_evidence(merged_metrics, m)
         a = _read_json_list(sdir / "artifacts" / "audit_log.json") or _read_json_list(sdir / "audit_log.json")
         if a:
-            merged_audit.extend(a)
+            for entry in a:
+                if entry not in merged_audit:
+                    merged_audit.append(entry)
         for csv_dir in (sdir / "artifacts", sdir):
             if csv_dir.exists():
                 for csv_file in csv_dir.glob("*.csv"):
@@ -232,74 +250,74 @@ def merge_artifact_dirs(source_dirs: list[Path | None], dest_dir: Path) -> None:
             (art / fname).write_text(content)
 
 
+def _evidence_values(obj, path=""):
+    import math
+    if isinstance(obj, dict):
+        for key, value in obj.items():
+            yield from _evidence_values(value, f"{path}.{key}")
+    elif isinstance(obj, list):
+        for index, value in enumerate(obj):
+            yield from _evidence_values(value, f"{path}[{index}]")
+    elif isinstance(obj, (float, int)) and not isinstance(obj, bool) and math.isfinite(obj):
+        yield path, float(obj)
+
+
+_LABELS = {
+    "nav": r"total_nav|\.nav$",
+    "cash": r"cash$",
+    "prev close": r"prev_close$",
+    "close": r"last_close$|\.close$|currentPrice$",
+    "closed at": r"last_close$|\.close$",
+    "target": r"targetMeanPrice$",
+    "profit": r"pnl|profit",
+    "revenue": r"revenue",
+    "debt": r"debt",
+    "market cap": r"marketcap",
+    "sharpe": r"sharpe",
+    "drawdown": r"drawdown",
+    "win rate": r"win_rate",
+    "rsi": r"rsi",
+    "fees": r"total_fees|fees.total",
+    "stt": r"stt$",
+    "return": r"return_pct|change_pct",
+    "risk cap": r"max_position_inr",
+    "price": r"price$|last_close$|\.close$",
+}
+
+
 def verify_report(report: str, artifacts: dict) -> dict:
-    """Verify the agent's reported NAV, P&L, and fee breakdown against artifacts.
-
-    Returns {"verified": bool, "reason": str, "matched": int, "total": int, "mismatches": [str]}
-    """
-    metrics = artifacts.get("metrics", {})
-    audit_log = artifacts.get("audit_log", [])
-    numbers = _extract_numbers(report)
-    if not numbers:
-        return {"verified": True, "reason": "no numeric claims", "matched": 0, "total": 0,
-                "mismatches": []}
-
-    matched_idxs: set[int] = set()
-    artifact_nums: list[float] = []
-    _collect_artifact_scalars(metrics, artifact_nums)
-    _collect_artifact_scalars(audit_log, artifact_nums)
-
-    # 1. Check reported NAV matches metrics total_nav
-    total_nav_from_metrics = metrics.get("total_nav", None) if isinstance(metrics, dict) else None
-    if total_nav_from_metrics is not None and "nav" in report.lower():
-        nav_val = float(total_nav_from_metrics)
-        for idx, rn in enumerate(numbers[:5]):
-            if abs(float(rn) - nav_val) < max(0.01, abs(nav_val) * 0.01):
-                matched_idxs.add(idx)
-
-    # 2. Collect audit fee dicts
-    audit_fees = []
-    for entry in (audit_log or [])[-50:]:
-        if isinstance(entry, dict):
-            detail = entry.get("detail", {})
-            if isinstance(detail, dict):
-                fb = detail.get("fees", {})
-                if isinstance(fb, dict) and fb:
-                    audit_fees.append(fb)
-
-    # 3. Check each numeric claim against artifact scalars or computed fee sums
-    for idx, n in enumerate(numbers):
-        if idx in matched_idxs:
-            continue
-        nval = float(n)
-        tol = max(0.05, abs(nval) * 0.01)
-        found_match = any(abs(av - nval) <= tol for av in artifact_nums)
-
-        if not found_match:
-            for fb in audit_fees:
-                computed_total = sum(
-                    float(fb.get(k, 0) or 0)
-                    for k in ("brokerage", "stt", "stamp_duty", "exchange_charge", "sebi_fee", "gst", "dp_charge", "slippage")
-                )
-                if abs(nval - computed_total) < max(0.5, computed_total * 0.01):
-                    found_match = True
-                    break
-
-        if found_match:
-            matched_idxs.add(idx)
-
-    matched = len(matched_idxs)
-    total = len(numbers)
-    # fail-closed: 50%+ of numeric claims must have artifact support
-    verified = matched >= total * 0.5 if total > 0 else True
-    unmatched = [n for idx, n in enumerate(numbers) if idx not in matched_idxs]
-
-    reason = f"{matched}/{total} numeric claims verified" if total else "no numeric claims"
-    if unmatched:
-        reason += f" — unmatched: {unmatched[:3]}"
-
-    return {"verified": bool(verified), "reason": reason, "matched": matched,
-            "total": total, "mismatches": unmatched[:5]}
+    """Match individual numeric claims to recorded values, keeping their evidence paths."""
+    text = _clean_report(report)
+    evidence = list(_evidence_values({k: artifacts.get(k) for k in ("metrics", "audit_log")}))
+    claims = []
+    has_market_symbols = any("md_" in path for path, _ in evidence)
+    for token in re.finditer(r"-?\d+(?:,\d{2,3})*(?:\.\d+)?(?:e[+-]?\d+)?", text, re.I):
+        value = float(token.group().replace(",", ""))
+        prefix = text[:token.start()].split("\n")[-1][-100:]
+        label = next((key for key in _LABELS if re.search(
+            rf"\b{key}\b(?:\s+(?:is|of|at|was|inr))?[\s:*₹=+]*$", prefix, re.I
+        )), "")
+        symbols = re.findall(r"\b[A-Z0-9&-]+\.(?:NS|BO)\b", prefix, re.I)
+        symbol = symbols[-1].upper() if symbols else ""
+        paths = []
+        for path, observed in evidence:
+            if path.endswith(("fetched_at", "engine_version", "timestamp")):
+                continue
+            if label and not re.search(_LABELS[label], path, re.I):
+                continue
+            if symbol and (".NS" in path or ".BO" in path) and symbol not in path:
+                continue
+            if symbol and path == ".metrics.last_close" and has_market_symbols:
+                continue
+            if abs(observed - value) <= 0.005000001:
+                paths.append(path.lstrip("."))
+        claims.append({"value": value, "label": label, "sources": paths[:5]})
+    unmatched = [claim["value"] for claim in claims if not claim["sources"]]
+    total = len(claims)
+    matched = total - len(unmatched)
+    return {"verified": not unmatched and total > 0, "matched": matched, "total": total,
+            "claims": claims, "mismatches": unmatched[:5],
+            "reason": f"{matched}/{total} numeric claims supported" if total else "no numeric claims"}
 
 
 def grounding_check(final_answer: str, run_dir: Path) -> dict:
@@ -307,7 +325,7 @@ def grounding_check(final_answer: str, run_dir: Path) -> dict:
     if not run_dir.exists():
         return {"verified": False, "reason": "run_dir_missing", "mismatches": ["run directory does not exist"]}
     artifacts = load_artifacts(run_dir)
+    result = verify_report(final_answer, artifacts)
     if not artifacts:
-        return {"verified": False, "reason": "no_artifacts", "mismatches": ["no artifacts found in run directory"]
-                }
-    return verify_report(final_answer, artifacts)
+        result["reason"] = "no_artifacts"
+    return result

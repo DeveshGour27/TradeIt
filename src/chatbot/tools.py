@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from src.core.grounding import merge_evidence
 from src.agent.engine import build_tool_catalog
 from src.tools.backtest import BacktestTool
 from src.tools.base import BaseTool, ToolCatalog
@@ -186,26 +187,18 @@ def _build_strategy_proposal(
 
 
 def _is_explicit_strategy_confirmation(message: str) -> bool:
-    low = (message or "").strip().lower()
-    if not low:
-        return False
-    explicit_phrases = (
-        r"\badd it\b",
-        r"\byes[, ]+(add|save|register)\b",
-        r"\bconfirm[, ]+(add|save|register|it)\b",
-        r"\b(add|save|register)\s+(this|the)?\s*strategy(\s+to\s+(the\s+)?backtest)?\b",
-        r"\badd to backtest\b",
-        r"^(yes|yep|confirm|go ahead|do it|save it|add please)[\.!]*$",
-    )
-    return any(re.search(pat, low) for pat in explicit_phrases)
+    return bool(re.fullmatch(
+        r"(?:(?:yes|confirm)[, ]+)?(?:please )?(?:save|add|register) "
+        r"(?:it|(?:(?:this|the) )?strategy)(?: to (?:the )?backtest)?[.!]*",
+        " ".join(message.lower().split()),
+    ))
 
 
 def _is_explicit_order_confirmation(message: str) -> bool:
-    low = (message or "").strip().lower()
-    return bool(
-        re.search(r"^(yes|confirm|execute|place)\b.*\b(order|trade|buy|sell)?\b", low)
-        or re.search(r"\b(confirm order|execute order|place the order)\b", low)
-    )
+    return bool(re.fullmatch(
+        r"(?:yes[, ]+)?(?:confirm|execute|place) (?:the )?(?:order|trade)[.!]*",
+        " ".join(message.lower().split()),
+    ))
 
 
 _extract_tickers = extract_tickers
@@ -222,6 +215,8 @@ class _TurnContext:
     tool_pills: list[str] = field(default_factory=list)
     ui_actions: list[dict[str, Any]] = field(default_factory=list)
     last_run_detail: dict[str, Any] | None = None
+    evidence: dict[str, Any] = field(default_factory=dict)
+    events: list[dict] = field(default_factory=list)
 
     def add_pill(self, label: str) -> None:
         if label and label not in self.tool_pills:
@@ -229,6 +224,7 @@ class _TurnContext:
 
 
 class _ListBacktestStrategiesTool(BaseTool):
+    parallel_safe = False
     name = "list_backtest_strategies"
     description = "Inspect all built-in and custom saved strategies currently in the Backtest dropdown catalog."
     parameters = {"type": "object", "properties": {}}
@@ -283,7 +279,7 @@ class _DetectAndProposeStrategyTool(BaseTool):
         },
         "required": ["strategy_text"],
     }
-    readonly = True
+    readonly = False
 
     def __init__(self, ctx: _TurnContext):
         self.ctx = ctx
@@ -328,6 +324,7 @@ class _DetectAndProposeStrategyTool(BaseTool):
 
 
 class _RegisterStrategyTool(BaseTool):
+    readonly = False
     name = "register_strategy_to_backtest"
     description = (
         "Persist a proposed custom strategy into the Backtest catalog dropdown. "
@@ -351,7 +348,7 @@ class _RegisterStrategyTool(BaseTool):
                 "error": "Refused: User has not explicitly confirmed adding this strategy yet. Ask permission first.",
             })
         pending = self.ctx.sess.get("pending_strategy")
-        if not isinstance(pending, dict) or not pending.get("draft"):
+        if not isinstance(pending, dict) or pending.get("status") != "awaiting_confirmation" or not pending.get("draft"):
             return json.dumps({"status": "error", "error": "No pending strategy proposal found in this thread."})
         saved = save_custom_draft(pending["draft"])
         pending["status"] = "added"
@@ -374,7 +371,7 @@ class _RunBacktestActionTool(BaseTool):
             "product": {"type": "string", "enum": ["DELIVERY", "INTRADAY"]},
         },
     }
-    readonly = True
+    readonly = False
 
     def __init__(self, ctx: _TurnContext):
         self.ctx = ctx
@@ -443,6 +440,7 @@ INDIAN_MARKET_INDICES: tuple[str, ...] = ("^NSEI", "^BSESN", "^NSEBANK", "^INDIA
 
 
 class _FetchMentionedDataTool(BaseTool):
+    parallel_safe = False
     name = "fetch_mentioned_data"
     description = (
         "Fetch live OHLCV price/RSI/52W data, stock fundamentals, and Paper Portfolio NAV/cash/positions/audit logs. "
@@ -557,11 +555,13 @@ class _FetchMentionedDataTool(BaseTool):
                     out["audit_log"] = (pe.get_audit_log() or [])[-15:]
             finally:
                 pe.conn.close()
+        merge_evidence(self.ctx.evidence, out)
         self.ctx.add_pill("Fetched market overview" if market_overview else "Fetched market data")
         return json.dumps(out, default=str)
 
 
 class _WebSearchActionTool(BaseTool):
+    parallel_safe = False
     name = "web_search_action"
     description = "Search live web for market news, earnings, RBI/macro updates, SEBI tax rules, or external strategy concepts."
     parameters = {
@@ -594,7 +594,7 @@ class _DraftPaperOrderTool(BaseTool):
         },
         "required": ["symbol", "side", "qty"],
     }
-    readonly = True
+    readonly = False
 
     def __init__(self, ctx: _TurnContext):
         self.ctx = ctx
@@ -659,7 +659,7 @@ class _SwitchViewTool(BaseTool):
             "deck": {"type": "string", "enum": ["live-signal", "backtest", "swarm"]},
         },
     }
-    readonly = True
+    readonly = False
 
     def __init__(self, ctx: _TurnContext):
         self.ctx = ctx

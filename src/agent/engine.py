@@ -30,6 +30,7 @@ def run_agent_turn(
     system_prompt: str = "",
     session_id: str = "",
     max_iterations: int = 6,
+    event_callback=None,
     fallback_fn: Callable[[], str] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Run core AgentLoop when a live LLM key exists, falling back cleanly if offline/mocked."""
@@ -37,24 +38,18 @@ def run_agent_turn(
     raw_result: dict[str, Any] = {}
 
     if gateway_has_live_key(gateway):
-        loop = AgentLoop(catalog, gateway, max_iterations=max_iterations)
+        loop = AgentLoop(catalog, gateway, max_iterations=max_iterations, event_callback=event_callback)
         raw_result = loop.run(
             user_message,
             history=history or [],
             session_id=session_id,
             system_prompt=system_prompt or None,
         )
-        trace = raw_result.get("trace") or []
-        trace_models = [str(t.get("model") or "") for t in trace if isinstance(t, dict) and t.get("model")]
-        model_used = str(
-            raw_result.get("model")
-            or (raw_result.get("llm_usage") or {}).get("model")
-            or (trace_models[-1] if trace_models else "")
-        )
-        if model_used != "mock" and raw_result.get("content"):
-            reply_text = str(raw_result["content"])
+        # A fallback may propose or run a backtest. Never replay an attempted write.
+        if raw_result.get("status") not in ("failed", "fallback") or raw_result.get("wrote"):
+            return str(raw_result.get("content") or ""), raw_result
 
-    if not reply_text and fallback_fn is not None:
+    if fallback_fn is not None:
         reply_text = fallback_fn()
-
+        raw_result["fallback_used"] = True
     return reply_text, raw_result

@@ -61,6 +61,7 @@ def make_response(content: str = "", model: str = "free-tier", usage: Any = None
         content=content or "",
         model=model,
         usage=_normalize_usage(usage, content or ""),
+        usage_estimated=usage is None,
         tool_calls=tcs,
         choices=[choice],
     )
@@ -142,7 +143,9 @@ class FreeTierGateway:
                         continue
                 if rate_limited_count > 0 and rate_limited_count >= len(models_to_try):
                     self._health[p.name] = False
-                    threading.Timer(30, lambda pn=p.name: self._health.__setitem__(pn, True)).start()
+                    timer = threading.Timer(30, lambda pn=p.name: self._health.__setitem__(pn, True))
+                    timer.daemon = True
+                    timer.start()
 
         try:
             mock_resp = self._mock.chat(messages, tools=tools, stream=stream, **kw)
@@ -199,23 +202,7 @@ class FreeTierGateway:
         return make_response(content, model=model, usage=usage, tool_calls=tcs)
 
     def _deterministic_response(self, messages: List[Dict[str, str]]) -> str:
-        last_user = ""
-        for m in reversed(messages):
-            if m.get("role") == "user":
-                last_user = m.get("content", "") or ""
-                break
-        msg_lower = last_user.lower()
-        if "reliance" in msg_lower:
-            return "RELIANCE (RELIANCE.NS): Bullish outlook. Strong fundamentals, growing revenue, favorable market conditions. Price trends positive over last 6 months. Consider buy on dips."
-        if "buy" in msg_lower:
-            return "BUY signal detected. Market showing positive momentum. Consider entry on dips. Use market_data tool for specifics."
-        if "sell" in msg_lower:
-            return "SELL signal detected. Valuation concerns, rising debt levels. Consider reducing exposure."
-        if "price" in msg_lower or "quote" in msg_lower:
-            return f"Current price analysis for: {last_user[:50] or 'unspecified'}. Mixed signals observed."
-        if "target" in msg_lower and "role" in msg_lower:
-            return "Swarm analysis: role-based reports synthesized. Check role-specific artifacts for detailed analysis."
-        return f"Trading research: analyzed request regarding '{last_user[:60] or 'market'}'. Key factors: market conditions, valuation, momentum, risk."
+        return "Model unavailable. No market conclusions were generated."
 
     def get_health(self) -> Dict[str, bool]:
         return dict(self._health)

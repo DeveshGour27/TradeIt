@@ -50,6 +50,7 @@ _swarm_events: list[dict[str, Any]] = []
 _swarm_current_role: str | None = None
 _swarm_completed_roles: list[str] = []
 _swarm_lock = threading.Lock()
+_swarm_cancel = threading.Event()
 
 
 class ChatMsg(BaseModel):
@@ -123,6 +124,7 @@ def chat(msg: ChatMsg):
         "iterations": res.get("iterations"),
         "run_dir": res.get("run_dir"),
         "react_trace": res.get("react_trace", []),
+        "execution": res.get("execution"),
         "trace": res.get("trace", []),
         "llm_usage": res.get("llm_usage", {}),
         "grounding": grounding,
@@ -139,7 +141,7 @@ def halt():
     finally:
         pe.conn.close()
     with _swarm_lock:
-        _swarm_running = False
+        _swarm_cancel.set()
     return {"status": "halted", "message": "Paper trading halted."}
 
 
@@ -152,8 +154,6 @@ def resume():
         pe.resume()
     finally:
         pe.conn.close()
-    with _swarm_lock:
-        _swarm_running = False
     return {"status": "resumed", "message": "Paper trading resumed and swarm(s) re-enabled."}
 
 
@@ -163,12 +163,16 @@ def swarm_endpoint(payload: dict):
     preset = payload.get("preset")
     target = str(payload.get("target") or "").strip() or "RELIANCE.NS"
     market = str(payload.get("market") or "IN").strip() or "IN"
-    if preset not in ["bull_bear_committee", "quant_research", "risk_audit"]:
+    from src.swarm.research import BUILTIN_PRESETS, route_research
+    if preset not in (*BUILTIN_PRESETS, "auto"):
         raise HTTPException(400, "Invalid preset")
     with _swarm_lock:
         if _swarm_running:
             raise HTTPException(409, "A swarm committee is already running")
-        _swarm_preset = preset
+        if _halted:
+            raise HTTPException(409, "Research halted")
+        _swarm_cancel.clear()
+        _swarm_preset = route_research(preset, target)[0]
         _swarm_target = target
         _swarm_running = True
         _swarm_events = []
@@ -195,7 +199,8 @@ def swarm_endpoint(payload: dict):
         base.mkdir(parents=True, exist_ok=True)
         try:
             from src.swarm.runtime import run_swarm
-            result = run_swarm(preset, target, market=market, max_iterations=15, event_callback=_on_swarm_event)
+            result = run_swarm(preset, target, market=market, max_iterations=15, event_callback=_on_swarm_event, cancel_event=_swarm_cancel,
+                               private=payload.get("include_audit") is True)
             (base / "result.json").write_text(json.dumps(result, default=str, indent=2))
         except Exception as e:
             (base / "result.json").write_text(json.dumps({"error": str(e)}))

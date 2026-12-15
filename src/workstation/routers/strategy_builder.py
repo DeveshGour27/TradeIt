@@ -177,7 +177,10 @@ def strategy_builder_save(req: StrategyBuilderSaveRequest) -> dict[str, Any]:
 
 @router.delete("/strategy-builder/catalog/{kind}/{slug}")
 def strategy_builder_delete(kind: str, slug: str) -> dict[str, Any]:
-    return delete_custom_item(kind, slug)
+    try:
+        return delete_custom_item(kind, slug)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/strategy-builder/chat")

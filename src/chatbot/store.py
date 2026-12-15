@@ -295,3 +295,18 @@ def delete_assistant_thread(session_id: str) -> dict[str, Any]:
     finally:
         conn.close()
     return {"status": "deleted" if deleted else "not_found", "session_id": sid, "threads": list_assistant_threads()}
+
+
+def recent_executions(limit=100):
+    """Collect only execution summaries. Keep chat text and memory excerpts out of aggregate results."""
+    conn = _db_conn()
+    try:
+        rows = conn.execute("""
+            SELECT json_extract(item.value, '$.execution')
+            FROM assistant_threads AS thread, json_each(thread.messages_json) AS item
+            WHERE json_type(item.value, '$.execution') = 'object'
+            ORDER BY json_extract(item.value, '$.ts') DESC LIMIT ?
+        """, (limit,)).fetchall()
+        return [json.loads(r[0]) for r in rows]
+    finally:
+        conn.close()

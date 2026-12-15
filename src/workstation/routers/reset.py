@@ -69,6 +69,10 @@ def reset_workstation(req: ResetWorkstationRequest) -> dict[str, Any]:
     finally:
         pe.conn.close()
 
+    from src.workstation.evaluation import clear
+    from src.workstation import replay
+    replay.clear()
+    clear()
     cleared_runs = 0
     runs_root = Path(_ws_override("RUNS_DIR", RUNS_DIR)).resolve()
     if runs_root.exists():

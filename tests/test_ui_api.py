@@ -2,6 +2,7 @@
 import tempfile
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from src import api_workstation as ws_mod
@@ -132,7 +133,8 @@ def test_backtest_runs_swarm_presets_and_chat(monkeypatch, tmp_path):
     chat_res = client.post("/chat", json={"message": "Analyze RELIANCE.NS"})
     assert chat_res.status_code == 200
     cjson = chat_res.json()
-    assert cjson["status"] == "success"
+    assert cjson["status"] == "fallback"
+    assert cjson["execution"]["status"] == "fallback"
     assert "content" in cjson
     assert "trace" in cjson
 
@@ -231,7 +233,8 @@ def test_reset_summary_and_full_reset(monkeypatch, tmp_path):
     assert "reset-confirm-page" in root.text
     assert "reset-ack-checkbox" in root.text
     assert "btn-reset-confirm" in root.text
-    assert "Strategy Time-Machine" in root.text
+    assert "Strategy Backtest" in root.text
+    assert "Market Time Machine" in root.text
     assert "fundamentals-strip" in root.text
 
     summary = client.get("/api/reset/summary")
@@ -320,7 +323,8 @@ def test_paper_trade_tool_rejects_nan_price_safely(monkeypatch, tmp_path):
     assert "price" in res["reason"]
 
 
-def test_swarm_tool_artifacts_enable_grounding_verified(monkeypatch, tmp_path):
+@pytest.mark.parametrize("extra,verified", [("", True), (" Risk cap 100000.", False)])
+def test_swarm_tool_artifacts_enable_grounding_verified(monkeypatch, tmp_path, extra, verified):
     import json
     from src.agent import loop as loop_mod
     from src.core.state import RunStateStore
@@ -359,7 +363,7 @@ def test_swarm_tool_artifacts_enable_grounding_verified(monkeypatch, tmp_path):
                 }
             return {
                 "choices": [{"message": {
-                    "content": "RECOMMENDATION: BUY\nRELIANCE.NS closed at ₹1,373.90 on 2026-11-25 (+1.70%). Risk cap 100000.",
+                    "content": "RECOMMENDATION: BUY\nRELIANCE.NS closed at ₹1,373.90 on 2026-11-25 (+1.70%)." + extra,
                     "tool_calls": [],
                 }}],
                 "model": "test-llm",
@@ -370,8 +374,8 @@ def test_swarm_tool_artifacts_enable_grounding_verified(monkeypatch, tmp_path):
     res = rt_mod.SwarmRuntime(
         "bull_bear_committee", "RELIANCE.NS", max_iterations=3, inter_worker_cooldown=0.0, worker_timeout=15.0
     ).start()
-    assert res["grounding_verified"] is True
-    assert res["verdict"] == "buy"
+    assert res["grounding_verified"] is verified
+    assert res["verdict"] == ("buy" if verified else "hold")
 
 
 def test_stock_fundamentals_handles_timestamp_columns(monkeypatch, tmp_path):

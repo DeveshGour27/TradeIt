@@ -11,7 +11,7 @@ SAFE_IMPORTS = {
     "yfinance", "pandas", "numpy", "json", "csv", "math",
     "datetime", "statistics", "typing", "strategies", "indian_fees",
 }
-SAFE_MODULE_PATHS = {"src.trading.indian_fees", "src.trading.ticker"}
+SAFE_MODULE_PATHS = {"src.trading.simulation", "src.trading.indian_fees", "src.trading.ticker"}
 BLOCKED_CALLS = {"eval", "exec", "compile", "open", "__import__", "getattr", "setattr", "input"}
 
 class ASTScrubber(ast.NodeVisitor):
@@ -111,7 +111,8 @@ def run_sandbox(code: str, timeout=120, rlimit_as_mb=2048, workdir=None) -> dict
     code_file = (workdir / "script.py").resolve()
     full_code = HELPER_CODE + "\n" + code
     code_file.write_text(full_code)
-    env = os.environ.copy()
+    env = {key: os.environ[key] for key in ("PATH", "LANG", "TZ") if key in os.environ}
+    env.update(OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", PYTHONDONTWRITEBYTECODE="1")
     env["RUN_DIR"] = str(workdir)
     project_root = Path(__file__).resolve().parent.parent.parent
     trading_dir = project_root / "src" / "trading"

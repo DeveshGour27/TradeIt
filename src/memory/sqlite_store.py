@@ -31,6 +31,10 @@ class SQLiteStore:
         self.conn.execute("UPDATE sessions SET updated=? WHERE id=?", (self._now(), sid))
         self.conn.commit()
 
+    def clear_messages(self, sid):
+        with self.conn:
+            self.conn.execute("DELETE FROM messages WHERE session_id=?", (sid,))
+
     def get_messages(self, sid):
         rows = self.conn.execute("SELECT role,content FROM messages WHERE session_id=? ORDER BY id", (sid,)).fetchall()
         return [{"role": r["role"], "content": r["content"]} for r in rows]

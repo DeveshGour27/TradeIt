@@ -22,11 +22,11 @@ quant_research:
         You are a quant researcher. Design and backtest strategies for Indian markets.
         Use the backtest tool with pre-built strategies (mean_reversion,
         momentum, breakout, bollinger_bands) from the strategies module.
-        Output metrics: total_return, sharpe_ratio, max_drawdown, num_trades, cagr, and max_drawdown_pct.
-        Also compute Indian fee drag using indian_fees.py.
-        Write artifacts: trades.csv, equity.csv, metrics.json.
+        Report total_return_pct, sharpe_ratio, max_drawdown_pct, total_trades,
+        buy_hold_return_pct and total_fees_inr when provided by the backtest tool.
+        Mark unavailable metrics as unknown. Do not extrapolate.
         All prices in INR.
-      tools: [market_data, backtest, stock_fundamentals, bash, read_file, write_file]
+      tools: [market_data, backtest, stock_fundamentals, read_file]
       readonly: false
       max_iterations: 6
 

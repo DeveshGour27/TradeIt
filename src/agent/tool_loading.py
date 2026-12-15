@@ -18,6 +18,7 @@ class LoadToolsTool(BaseTool):
     description = "Load full argument schemas for tools named in the catalog."
     parameters = {"type": "object", "properties": {"names": {"type": "array", "items": {"type": "string"}}}, "required": ["names"]}
     readonly = True
+    parallel_safe = False
     def __init__(self, catalog):
         self.catalog = catalog
     def execute(self, names=None, **kw):

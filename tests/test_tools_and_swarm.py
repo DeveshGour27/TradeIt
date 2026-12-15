@@ -322,7 +322,8 @@ def test_swarm_pm_synthesis_mock_fallback_and_sequential_handoff(monkeypatch, tm
     # 1. Role-scoped catalog preloads allowlisted deferred tools without needing load_tools
     ro_cat = build_scoped_catalog(["read_file", "write_file", "load_skill"])
     ro_schema_names = {s["function"]["name"] for s in ro_cat.schemas()}
-    assert {"read_file", "write_file", "load_skill"}.issubset(ro_schema_names)
+    assert {"read_file", "load_skill"}.issubset(ro_schema_names)
+    assert "write_file" not in ro_cat.tool_names
     assert "load_tools" not in ro_schema_names
 
     # 2. Structured verdict preserved in swarm_manifest.json even when both buy/sell words appear
@@ -386,7 +387,7 @@ def test_swarm_pm_synthesis_mock_fallback_and_sequential_handoff(monkeypatch, tm
 
     monkeypatch.setattr(rt_mod.SwarmRuntime, "_get_gateway", lambda self: AnalystRealPmMockGateway())
     res = rt_mod.SwarmRuntime(
-        "risk_audit", "INFY.NS", max_iterations=4,
+        "risk_audit", "INFY.NS", max_iterations=4, private=True,
         inter_worker_cooldown=0.0, worker_timeout=15.0,
     ).start()
 

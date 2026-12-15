@@ -228,7 +228,7 @@ def fetch_market_payload(symbol: str, period: str = "6mo", interval: str = "1d",
 
     raw = MarketDataTool().execute(symbol=sym, period=norm_period, interval=norm_interval, force_refresh=refresh)
     parsed = json.loads(raw)
-    source = "yfinance"
+    source = parsed.get("source", "yfinance") if isinstance(parsed, dict) else "yfinance"
     clean = _clean_bars(parsed.get("bars")) if isinstance(parsed, dict) else []
 
     if (isinstance(parsed, dict) and parsed.get("error")) or not clean:
@@ -254,6 +254,8 @@ def fetch_market_payload(symbol: str, period: str = "6mo", interval: str = "1d",
         "period": parsed.get("period", norm_period),
         "interval": parsed.get("interval", norm_interval),
         "source": source,
+        "provider_symbol": parsed.get("provider_symbol", sym),
+        "dropped_bars": max(0, len(parsed.get("bars", [])) - len(clean)),
         "fetched_at": parsed.get("fetched_at"),
         "bar_count": len(computed["bars"]),
         "start_date": parsed.get("start_date") or (clean[0]["date"] if clean else None),
@@ -300,6 +302,7 @@ def _latest_cached_prices(symbols: list[str]) -> dict[str, float]:
 
 
 def _run_live_signal(symbol: str, period: str = "1d", interval: str | None = None, refresh: bool = True) -> dict[str, Any]:
+    started = time.monotonic()
     try:
         sym = normalize_ticker(symbol)
     except ValueError as exc:
@@ -335,14 +338,21 @@ def _run_live_signal(symbol: str, period: str = "1d", interval: str | None = Non
             "held_qty": held_qty,
             "held_weight_pct": (held_val / nav["total_nav"] * 100.0) if nav.get("total_nav") else 0.0,
             "open_positions": len(positions),
-            "halted": pe.is_halted(),
+            "halted": bool(nav.get("kill_switch") or pe.is_halted()),
         }
     finally:
         pe.conn.close()
 
-    return evaluate_live_signal(
+    result = evaluate_live_signal(
         market_payload=market_payload,
         daily_payload=daily_payload,
         fundamentals=fundamentals,
         portfolio=port_snap,
     )
+    from src.workstation.evaluation import record
+    result["tracking"] = record(
+        market_payload.get("provider_symbol", sym), result["generated_at"], result["agents"],
+        result["grounding"], time.monotonic() - started, result.get("tokens", 0),
+        market_payload.get("source", "unknown"), market_payload.get("end_date"), result["confidence"],
+    )
+    return result

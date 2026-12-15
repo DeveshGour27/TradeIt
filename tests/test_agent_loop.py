@@ -85,7 +85,8 @@ class TestAgentLoop:
         from src.cli import build_catalog
         cat = build_catalog()
         loaded_names = {s["function"]["name"] for s in cat.schemas()}
-        for required in ("market_data", "backtest", "paper_trade", "paper_audit_log", "stock_fundamentals"):
+        assert not {"paper_trade", "paper_audit_log", "bash", "write_file"} & set(cat.tool_names)
+        for required in ("market_data", "backtest", "stock_fundamentals"):
             assert required in loaded_names
 
     def test_final_iteration_forced_synthesis(self):

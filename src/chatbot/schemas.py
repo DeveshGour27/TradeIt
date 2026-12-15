@@ -16,6 +16,8 @@ class AssistantRenameRequest(BaseModel):
 
 
 class AssistantSendRequest(BaseModel):
+    portfolio_mode: bool = False
+    progress_id: str | None = Field(default=None, pattern=r"^[a-f0-9-]{32,36}$")
     session_id: str | None = None
     message: str
     symbol: str = ""

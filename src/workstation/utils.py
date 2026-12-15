@@ -74,6 +74,7 @@ def inspect_run_dir(run_path: Path) -> dict[str, Any]:
     state = _read_json_safe(run_path / "state.json") or {}
     manifest = _read_json_safe(run_path / "run_manifest.json") or {}
     swarm_manifest = _read_json_safe(run_path / "swarm_manifest.json") or {}
+    execution = _read_json_safe(run_path / "execution.json")
     grounding_rep = _read_json_safe(run_path / "grounding_report.json")
     metrics = _read_json_safe(run_path / "metrics.json") or _read_json_safe(run_path / "artifacts" / "metrics.json")
     equity = _read_csv_safe(run_path / "equity.csv") or _read_csv_safe(run_path / "artifacts" / "equity.csv")
@@ -100,7 +101,7 @@ def inspect_run_dir(run_path: Path) -> dict[str, Any]:
     kind = "agent"
     if swarm_manifest or checkpoints:
         kind = "swarm"
-    elif metrics or equity or trades or strategy_code:
+    elif not execution and (metrics or equity or trades or strategy_code):
         kind = "backtest"
 
     if isinstance(metrics, dict) and (equity or trades):
@@ -132,6 +133,7 @@ def inspect_run_dir(run_path: Path) -> dict[str, Any]:
     return {
         "run_id": run_path.name,
         "kind": kind,
+        "execution": execution,
         "status": state.get("status") or swarm_manifest.get("status") or "unknown",
         "timestamp": manifest.get("timestamp") or swarm_manifest.get("completed") or run_path.stat().st_mtime,
         "req": req,
@@ -160,10 +162,10 @@ def _count_saved_runs() -> int:
 def evaluate_chat_grounding(content: str, run_dir_str: str | None) -> dict[str, Any]:
     """Run grounding check on an AgentLoop output directory if present."""
     if not run_dir_str:
-        return {"verified": True, "reason": "no_run_dir", "mismatches": []}
+        return {"verified": False, "reason": "no_run_dir", "mismatches": []}
     rd = Path(run_dir_str)
     if not rd.exists():
-        return {"verified": True, "reason": "no_run_dir", "mismatches": []}
+        return {"verified": False, "reason": "no_run_dir", "mismatches": []}
     return grounding_check(content, rd)
 
 

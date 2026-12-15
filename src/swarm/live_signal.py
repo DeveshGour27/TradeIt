@@ -7,7 +7,7 @@ import re
 import time
 from typing import Any, TypeGuard
 
-from src.agent.loop import _safe_get, _unpack_response
+from src.agent.protocol import _safe_get, _unpack_response
 from src.core.grounding import verify_report
 from src.providers.gateway import FreeTierGateway
 
@@ -47,7 +47,7 @@ def _parse_agent_json(text: str) -> dict[str, Any] | None:
         return None
 
 
-def _call_llm_json(gateway: Any, system_prompt: str, user_prompt: str) -> tuple[dict[str, Any] | None, str]:
+def _call_llm_json(gateway: Any, system_prompt: str, user_prompt: str, usage: list[int]) -> tuple[dict[str, Any] | None, str]:
     if gateway is None:
         return None, "deterministic"
     messages = [
@@ -65,6 +65,7 @@ def _call_llm_json(gateway: Any, system_prompt: str, user_prompt: str) -> tuple[
         model = str(_safe_get(resp, "model", default="mock") or "mock")
         if model in ("mock", "deterministic"):
             return None, model
+        usage.append(int(_safe_get(_safe_get(resp, "usage", default={}), "total_tokens", default=0) or 0))
         choices = _safe_get(resp, "choices", default=[]) or []
         if not choices:
             return None, model
@@ -375,6 +376,7 @@ def evaluate_live_signal(
         except Exception:
             gateway = None
 
+    usage: list[int] = []
     snap_json = json.dumps(snap, default=str)
 
     # 1. Technical & Trend Agent
@@ -389,6 +391,7 @@ def evaluate_live_signal(
             '{"stance":"buy"|"sell"|"hold","score":<int -100..100>,"summary":"<1 concise technical sentence citing RSI, SMA20, or levels>"}'
         ),
         f"LIVE SNAPSHOT:\n{snap_json}",
+        usage,
     )
     if tech_parsed and "stance" in tech_parsed:
         tech_agent = {
@@ -413,6 +416,7 @@ def evaluate_live_signal(
             '{"stance":"buy"|"sell"|"hold","score":<int -100..100>,"summary":"<1 concise valuation/risk sentence citing P/E, target, or cap>"}'
         ),
         f"LIVE SNAPSHOT:\n{snap_json}",
+        usage,
     )
     if fund_parsed and "stance" in fund_parsed:
         fund_agent = {
@@ -442,6 +446,7 @@ def evaluate_live_signal(
             f"TECHNICAL AGENT: {json.dumps(tech_agent)}\n"
             f"VALUATION & RISK AGENT: {json.dumps(fund_agent)}"
         ),
+        usage,
     )
 
     if pm_parsed and "verdict" in pm_parsed:
@@ -501,13 +506,6 @@ def evaluate_live_signal(
         "rsi14": snap["rsi14"],
         "sma20": snap["sma20"],
         "sma50": snap["sma50"],
-        "entry_price": pm_agent["entry_price"],
-        "stop_loss": pm_agent["stop_loss"],
-        "target_price": pm_agent["target_price"],
-        "suggested_qty": pm_agent["suggested_qty"],
-        "confidence": pm_agent["confidence"],
-        "tech_score": tech_agent["score"],
-        "fund_score": fund_agent["score"],
         "max_pos_pct": 10.0,
         "max_dd_pct": 15.0,
         "max_cap_inr": 100000.0,
@@ -523,6 +521,10 @@ def evaluate_live_signal(
         str(pm_agent.get("risks") or ""),
     ])
     grounding = verify_report(report_txt, {"metrics": ground_metrics, "audit_log": []})
+    if used_live_llm and not grounding["verified"]:
+        pm_agent.update(verdict="hold", stance="hold", suggested_qty=0, confidence=0,
+                        rationale="Research withheld because numeric evidence is incomplete.")
+        agents[-1].update(stance="hold", score=0, summary=pm_agent["rationale"])
 
     return {
         "symbol": snap["symbol"],
@@ -532,6 +534,7 @@ def evaluate_live_signal(
         "confidence": pm_agent["confidence"],
         "mode": "live_ai" if used_live_llm else "quantitative_fallback",
         "model": primary_model,
+        "tokens": sum(usage),
         "snapshot": snap,
         "agents": agents,
         "pm": pm_agent,

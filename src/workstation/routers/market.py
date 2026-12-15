@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Query
 
@@ -77,3 +77,21 @@ def post_live_signal(req: LiveSignalRequest) -> dict[str, Any]:
     """Evaluate live AI-agent BUY/SELL/HOLD signal on current market data."""
     run_fn = _ws_override("_run_live_signal", _run_live_signal)
     return run_fn(symbol=req.symbol, period=req.period, interval=req.interval, refresh=req.refresh)
+
+
+@router.get("/evaluation")
+def evaluation(horizon: Literal["1", "7", "30"] = "7", demo: bool = False):
+    from src.workstation.evaluation import dashboard
+    return dashboard(int(horizon), demo)
+
+
+@router.post("/evaluation/refresh")
+def refresh_evaluation(horizon: Literal["1", "7", "30"] = "7"):
+    from src.workstation.evaluation import dashboard
+    return dashboard(int(horizon), refresh=True)
+
+
+@router.get("/evaluation/benchmark")
+def benchmark():
+    from src.workstation.evaluation import evidence_benchmark
+    return evidence_benchmark()

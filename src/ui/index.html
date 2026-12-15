@@ -14,7 +14,9 @@
 
   <!-- Spark Design System + TradeIt Bridge Styles -->
   <link rel="stylesheet" href="/static/assets/css/main.css" />
-  <link rel="stylesheet" href="/static/styles.css?v=24" />
+  <link rel="stylesheet" href="/static/styles.css?v=26" />
+  <link rel="stylesheet" href="/static/strategy-lab.css?v=2" />
+  <link rel="stylesheet" href="/static/replay.css?v=1" />
 </head>
 <body>
 
@@ -59,15 +61,26 @@
             </a>
           </li>
           <li class="sidebar-menu-item">
-            <a href="#backtest" class="sidebar-menu-link" id="sidebar-link-backtest" data-nav-view="research" data-nav-deck="backtest" title="Strategy Time-Machine">
-              <i class="bi bi-clock-history"></i>
+            <a href="#backtest" class="sidebar-menu-link" id="sidebar-link-backtest" data-nav-view="research" data-nav-deck="backtest" title="Strategy Backtest">
+              <i class="bi bi-graph-up-arrow"></i>
               <span>Backtest</span>
+            </a>
+          </li>
+          <li class="sidebar-menu-item">
+            <a href="#market-replay" class="sidebar-menu-link" id="sidebar-link-replay" data-nav-view="research" data-nav-deck="replay" title="Market Time Machine">
+              <i class="bi bi-clock-history"></i>
+              <span>Time Machine</span>
             </a>
           </li>
           <li class="sidebar-menu-item">
             <a href="#swarm" class="sidebar-menu-link" id="sidebar-link-swarm" data-nav-view="research" data-nav-deck="swarm" title="Multi-Agent Swarm Committee">
               <i class="bi bi-diagram-3-fill"></i>
               <span>Swarm</span>
+            </a>
+          </li>
+          <li class="sidebar-menu-item">
+            <a href="#analyst-lab" class="sidebar-menu-link" id="sidebar-link-evaluation" data-nav-view="research" data-nav-deck="evaluation">
+              <i class="bi bi-bar-chart-line-fill"></i><span>Analyst Lab</span>
             </a>
           </li>
         </ul>
@@ -138,7 +151,7 @@
           <ul class="dropdown-menu dropdown-menu-quick-action" aria-labelledby="quick-actions-dropdown">
             <li class="dropdown-header">Workstation Actions</li>
             <li><a class="dropdown-item" href="#" id="qa-new-order"><i class="bi bi-currency-rupee"></i> New Paper Order</a></li>
-            <li><a class="dropdown-item" href="#" id="qa-new-backtest"><i class="bi bi-clock-history"></i> Time-Machine Run</a></li>
+            <li><a class="dropdown-item" href="#" id="qa-new-backtest"><i class="bi bi-clock-history"></i> Backtest Run</a></li>
             <li><a class="dropdown-item" href="#" id="qa-new-swarm"><i class="bi bi-diagram-3"></i> Convene Swarm</a></li>
             <li><a class="dropdown-item" href="#" id="qa-new-chat"><i class="bi bi-stars"></i> New AI Chat</a></li>
           </ul>
@@ -245,7 +258,7 @@
     <div class="page-header">
       <div>
         <h1 class="page-title" id="page-main-title">Market Structure &amp; Research Lab</h1>
-        <p class="page-subtitle" id="page-main-subtitle">Single-symbol NSE, BSE, Index &amp; Global analysis, Time-Machine backtester, Swarm committee &amp; Agentic AI Workstation.</p>
+        <p class="page-subtitle" id="page-main-subtitle">Single-symbol NSE, BSE, Index &amp; Global analysis, strategy backtests, Swarm committee &amp; Agentic AI Workstation.</p>
       </div>
       <div class="d-flex align-items-center flex-wrap gap-2">
         <button type="button" class="btn-custom btn-custom-primary btn-custom-sm btn-ask-react" id="btn-ask-symbol" title="Open Agentic Assistant (⌘K)">
@@ -283,7 +296,7 @@
               <span class="tag" id="hero-day-change">-- (--%)</span>
             </div>
             <a href="#backtest" class="alert-green-link z-index-2 mt-3" id="hero-goto-backtest">
-              <span>Run 1Y Time-Machine</span>
+              <span>Run 1Y Backtest</span>
               <i class="bi bi-arrow-right"></i>
             </a>
 
@@ -339,6 +352,187 @@
           <!-- FULL-WIDTH 12-COLUMN WORKSPACE -->
           <div class="col-12">
 
+            <section class="deck-pane" id="market-replay" data-deck-pane="replay" hidden>
+              <header class="tm-head">
+                <div>
+                  <div class="tm-kicker"><i class="bi bi-clock-history"></i> MARKET TIME MACHINE</div>
+                  <h1 id="tm-date">Select a starting date</h1>
+                  <div id="tm-source">Historical replay · Separate from your paper account</div>
+                </div>
+                <div class="tm-horizontal">
+                  <button id="tm-restart" title="Start over on the same price history" disabled><i class="bi bi-arrow-counterclockwise"></i> Restart</button>
+                  <button id="tm-change"><i class="bi bi-calendar3"></i> New replay</button>
+                </div>
+              </header>
+              <form class="card" id="tm-setup" hidden>
+                <div class="tm-horizontal">
+                  <label>Price source<select id="tm-mode"><option value="history">Historical prices</option><option value="demo">Synthetic demo</option></select></label>
+                  <label>Indian equity<input id="tm-symbol" value="RELIANCE.NS" maxlength="28" required list="tm-stocks"></label>
+                  <datalist id="tm-stocks"><option>RELIANCE.NS</option><option>INFY.NS</option><option>TCS.NS</option><option>HDFCBANK.NS</option><option>ITC.NS</option></datalist>
+                  <label>Start date<input id="tm-start" type="date" value="2025-06-02" min="1990-01-01" required></label>
+                  <label>Sessions<select id="tm-length"><option>20</option><option selected>60</option><option>120</option></select></label>
+                  <button class="tm-primary" type="submit">Start replay</button>
+                </div>
+                <small>The first trading day on or after your date becomes the decision day. Historical mode checks local prices before requesting Yahoo Finance.</small>
+              </form>
+              <p id="tm-message" role="status"></p>
+              <div id="tm-board" hidden>
+                <article class="card tm-transport">
+                  <div class="tm-horizontal">
+                    <strong id="tm-counter"></strong>
+                    <progress id="tm-progress" aria-label="Replay progress"></progress>
+                    <button id="tm-play"><i class="bi bi-play-fill"></i> Play</button>
+                    <button id="tm-next" class="tm-primary">Next day <i class="bi bi-skip-end-fill"></i></button>
+                    <button id="tm-skip">+5 days</button>
+                    <button id="tm-finish">To end</button>
+                  </div>
+                  <small>Playback advances without trading. Pause to make a decision.</small>
+                </article>
+                <div id="tm-final" class="card" hidden></div>
+                <div class="tm-grid">
+                  <article class="card tm-prices">
+                    <div class="tm-horizontal"><h3 id="tm-ticker"></h3><strong id="tm-quote"></strong><b id="tm-day"></b></div>
+                    <div id="tm-ohlc"></div>
+                    <svg id="tm-candles" role="img" aria-label="Last 60 revealed sessions with moving averages and volume"></svg>
+                    <small>60 revealed sessions · Solid line SMA 20 · Dashed line SMA 50</small>
+                  </article>
+                  <article class="card tm-ticket">
+                    <div class="tm-kicker">YOUR REPLAY ACCOUNT</div>
+                    <h2 id="tm-nav"></h2>
+                    <div id="tm-funds"></div>
+                    <label>Shares<input type="number" id="tm-qty" min="1" max="10000000" value="10" step="1"></label>
+                    <label>Decision note <span>(optional)</span><input id="tm-note" maxlength="240" placeholder="What changed your mind?"></label>
+                    <small id="tm-estimate"></small>
+                    <div class="tm-orders">
+                      <button id="tm-buy" class="tm-primary">Buy</button>
+                      <button id="tm-sell">Sell</button>
+                      <button id="tm-hold">Hold</button>
+                    </div>
+                    <small>Each decision advances one session. Orders fill at the next open with fees, subject to available cash and shares.</small>
+                  </article>
+                </div>
+                <article class="card">
+                  <div class="tm-horizontal"><h3>Replay analyst</h3><span id="tm-bias"></span></div>
+                  <div class="tm-horizontal tm-questions">
+                    <button data-brief="trend">What’s the trend?</button>
+                    <button data-brief="risk">What’s my downside?</button>
+                    <button data-brief="model">How does the model trade?</button>
+                  </div>
+                  <p id="tm-brief"></p>
+                  <small>Calculated from revealed prices only. Live news, current company data and the general Assistant are excluded.</small>
+                </article>
+                <article class="card">
+                  <h3>Performance race</h3>
+                  <p>Everyone starts with ₹10,00,000. The ML and buy-and-hold portfolios size entries at 95% of cash using the last close.</p>
+                  <div id="tm-scores"></div>
+                  <svg id="tm-race" role="img" viewBox="0 0 800 160" aria-label="Returns since replay start"></svg>
+                  <small id="tm-axis"></small>
+                </article>
+                <article class="card">
+                  <div class="tm-horizontal"><h3>Decision journal</h3><label><input type="checkbox" id="tm-trades"> Orders only</label></div>
+                  <div class="tm-scroll">
+                    <table>
+                      <thead><tr><th>Decision date</th><th>Action</th><th>Next session</th><th>Open</th><th>Fees</th><th>Result</th><th>ML signal</th><th>Note</th></tr></thead>
+                      <tbody id="tm-log"></tbody>
+                    </table>
+                  </div>
+                </article>
+                <details class="card">
+                  <summary>Replay rules and limitations</summary>
+                  <p>Only long positions in one equity are supported. Open positions are marked to the final close. Rejected orders still advance the clock. All accounts use the workstation’s current delivery fee and slippage assumptions, which may differ from historical charges.</p>
+                  <p>Historical prices can be adjusted for corporate actions or revised by the provider. Sessions follow available bars. The demo uses generated weekday prices. Neither mode reproduces intraday liquidity.</p>
+                  <p>The local logistic regression model retrains on revealed bars to predict whether the next session will close above its open. A positive signal targets a long position, otherwise the model holds cash. There is no borrowing or short selling.</p>
+                  <p>Restart creates a fresh account using the same frozen prices. The latest replay resumes in this browser. Reset Data clears saved replays.</p>
+                </details>
+              </div>
+            </section>
+            <section class="deck-pane" id="analyst-lab" data-deck-pane="evaluation" hidden>
+              <header class="lab-header">
+                <div>
+                  <div class="lab-eyebrow">TRADEIT &nbsp; / &nbsp; FORWARD EVALUATION</div>
+                  <h2>Analyst Lab</h2>
+                  <div>How often did each analyst call the direction correctly?</div>
+                </div>
+                <div class="lab-controls">
+                  <select id="lab-mode" aria-label="Dataset">
+                    <option value="demo">Illustrative data</option>
+                    <option value="real">Recorded calls</option>
+                  </select>
+                  <select id="lab-period" aria-label="Trading sessions">
+                    <option value="1">1 session</option>
+                    <option value="7" selected>7 sessions</option>
+                    <option value="30">30 sessions</option>
+                  </select>
+                  <button id="lab-update" hidden>Update prices</button>
+                </div>
+              </header>
+              <p id="lab-status" role="status"></p>
+              <div id="lab-report" hidden>
+                <div class="lab-stats" id="lab-stats"></div>
+                <article class="card">
+                  <h3>Analyst leaderboard</h3>
+                  <p>First call per symbol, analyst and model each IST day. Accuracy excludes HOLD and pending calls.</p>
+                  <div class="lab-scroll"><table>
+                    <thead><tr><th>Analyst / model</th><th>Scored / calls</th><th>Direction accuracy</th><th>Mean signed move</th><th>vs NIFTY 50</th></tr></thead>
+                    <tbody id="lab-leaders"></tbody>
+                  </table></div>
+                </article>
+                <div class="lab-split">
+                  <article class="card">
+                    <h3>Analysts vs logistic regression</h3>
+                    <p>Accuracy on the same calls. The model uses 1, 5 and 20-session returns available before each call.</p>
+                    <div class="lab-key"><span>Analyst</span><span>ML baseline</span></div>
+                    <div id="lab-ml"></div>
+                  </article>
+                  <article class="card">
+                    <h3>PM confidence calibration</h3>
+                    <p>Does the portfolio manager’s confidence match the observed hit rate?</p>
+                    <div class="lab-key"><span>Mean confidence</span><span>Hit rate</span></div>
+                    <div id="lab-confidence"></div>
+                  </article>
+                </div>
+                <article class="card">
+                  <h3>Research quality &amp; usage</h3>
+                  <p>All tracked runs, including repeats and quantitative fallbacks. Grounding measures numeric evidence coverage.</p>
+                  <div class="lab-stats" id="lab-quality"></div>
+                  <label>Blended ₹ per million tokens <input id="lab-rate" type="number" min="0" step="any" placeholder="Enter rate"> <strong id="lab-cost"></strong></label>
+                  <small>Scenario estimate using available token counts. Provider billing may differ.</small>
+                </article>
+                <article class="card">
+                  <div class="lab-controls"><h3>Call history</h3>
+                    <select id="lab-filter" aria-label="Filter by outcome"><option value="all">All calls</option><option value="miss">Misses</option><option value="hit">Hits</option><option value="pending">Pending</option><option value="hold">HOLD</option></select>
+                  </div>
+                  <p id="lab-source"></p>
+                  <div class="lab-scroll"><table>
+                    <thead><tr><th>Call (IST) / ticker</th><th>Analyst / model</th><th>Signal</th><th>Market input</th><th>Entry → exit</th><th>Stock</th><th>NIFTY</th><th>ML call</th><th>Result</th></tr></thead>
+                    <tbody id="lab-history"></tbody>
+                  </table></div>
+                  <button id="lab-more" hidden>Show more</button>
+                </article>
+              </div>
+              <article class="card">
+                <h3>Agent execution</h3>
+                <p>Up to 100 recent Assistant turns from saved chats. These figures are independent of the price illustration. Completion counts successful model runs. Local actions and offline responses are listed separately.</p>
+                <div id="lab-executions" class="lab-stats"></div>
+                <p id="lab-execution-detail"></p>
+                <h3>Agent regression checks</h3>
+                <p>Exercise the real loop with scripted model responses, isolated files and synthetic quotes. A correctly refused action can pass a check.</p>
+                <button id="lab-agent-check">Run agent checks</button>
+                <div id="lab-agent-results" role="status"></div>
+              </article>
+              <article class="card">
+                <h3>Evidence benchmark</h3>
+                <p>Test the numeric verifier against eight fixed statements, including incorrect prices and swapped labels. Runs locally without a model.</p>
+                <button id="lab-benchmark">Run evidence checks</button>
+                <div id="lab-results" role="status"></div>
+              </article>
+              <details class="card">
+                <summary>How TradeIt scores calls &amp; project credits</summary>
+                <p>BUY earns the price move from the next NIFTY session open through the selected close. SELL earns its inverse. Flat moves count as misses. Excess subtracts the long NIFTY 50 move in percentage points. These are overlapping gross observations without fees or position sizing.</p>
+                <p>Each retrospective logistic fit uses up to 320 earlier adjusted bars and at least 40 completed training examples. Missing history excludes that pair. Small samples, revised prices and overlapping dates limit comparisons.</p>
+                <p>TradeIt builds on the agent architecture of <a href="https://github.com/HKUDS/Vibe-Trading" target="_blank" rel="noopener">HKUDS/Vibe-Trading</a>. This project connects NSE/BSE research, INR paper accounting and evidence checks to a forward evaluation ledger with a matched ML baseline.</p>
+              </details>
+            </section>
             <!-- PANE 1: OHLCV Terminal + Live AI Signal + Regime Progress -->
             <div class="deck-pane active" id="deck-pane-live-signal" data-deck-pane="live-signal">
               <section id="terminal" data-section-block="terminal">
@@ -373,6 +567,7 @@
                     <span>SMA20: <strong id="ro-sma20">--</strong></span>
                   </div>
 
+                  <div id="feed-health" role="status"></div>
                   <div class="chart-frame" id="candle-chart-frame">
                     <svg id="candle-svg" viewBox="0 0 820 340" aria-label="OHLCV Candlestick Chart"></svg>
                   </div>
@@ -393,6 +588,7 @@
                       <div class="card-header">
                         <div>
                           <h2 class="card-title">Live AI Agent Signal</h2>
+                          <small id="lab-tracking"></small> <button class="lab-link">View Analyst Lab ↗</button>
                           <div class="d-flex gap-2 mt-1 flex-wrap">
                             <span class="tag" id="ls-mode-tag">mode: --</span>
                             <span class="tag" id="ls-grounding-tag">grounding: --</span>
@@ -433,13 +629,13 @@
               </section>
             </div>
 
-            <!-- PANE 2: Strategy Time-Machine & Sandboxed Backtester -->
+            <!-- PANE 2: Strategy Backtest & Sandboxed Backtester -->
             <div class="deck-pane" id="deck-pane-backtest" data-deck-pane="backtest" hidden>
               <section id="backtest" data-section-block="backtest">
                 <div class="card">
                   <div class="card-header">
                     <div>
-                      <h2 class="card-title">Strategy Time-Machine &amp; Sandboxed Backtester</h2>
+                      <h2 class="card-title">Strategy Backtest</h2>
                       <p class="page-subtitle">AST-scrubbed 1Y/2Y historical replay with 2026 Indian tax drag</p>
                     </div>
                     <div class="d-flex gap-2">
@@ -497,7 +693,7 @@
                     </div>
                     <div class="col-md-4 d-grid">
                       <button type="button" class="btn-custom btn-custom-primary" id="btn-run-backtest">
-                        <i class="bi bi-play-fill"></i> Run Time-Machine
+                        <i class="bi bi-play-fill"></i> Run Backtest
                       </button>
                     </div>
                   </div>
@@ -562,7 +758,7 @@
                   <div class="card-header">
                     <div>
                       <h2 class="card-title">Multi-Agent Committee Research</h2>
-                      <p class="page-subtitle">Role-scoped analysts with tool allowlists, PM synthesis &amp; fail-closed grounding</p>
+                      <p class="page-subtitle">Single Indian equity verdicts are tracked. <button class="lab-link">View Analyst Lab ↗</button></p>
                     </div>
                   </div>
 
@@ -573,13 +769,14 @@
                         <button type="button" class="btn-custom btn-custom-outline-danger btn-custom-sm d-none" id="btn-swarm-delete-custom" title="Delete custom saved preset"><i class="bi bi-trash3"></i> Delete</button>
                       </div>
                       <select id="swarm-preset" class="form-select-custom">
+                        <option value="auto">Auto — choose by research question</option>
                         <option value="bull_bear_committee">bull_bear_committee — Bull vs Bear Debate + PM</option>
                         <option value="quant_research">quant_research — Scout + Quant Dev + Risk + PM</option>
                         <option value="risk_audit">risk_audit — Auditor + Risk Officer + Reporter</option>
                       </select>
                     </div>
                     <div class="col-md-4">
-                      <label for="swarm-target" class="form-label-custom">Target Ticker</label>
+                      <label for="swarm-target" class="form-label-custom">Ticker or research question</label>
                       <input type="text" id="swarm-target" class="form-control-custom" value="RELIANCE.NS" />
                     </div>
                     <div class="col-md-3 d-grid">
@@ -589,11 +786,19 @@
                     </div>
                   </div>
 
+                  <label id="audit-access" hidden>
+                    <input type="checkbox" id="audit-permission" />
+                    Share recent paper audit entries with this committee and its model provider
+                  </label>
                   <div class="bt-runs-strip mt-3" id="swarm-history-strip"></div>
                 </div>
 
                 <div class="swarm-pipeline mb-4" id="swarm-pipeline"></div>
 
+                <details class="mb-3">
+                  <summary>Research plan, permissions and numeric evidence</summary>
+                  <pre class="mt-2" id="research-evidence">Select a completed run to inspect its evidence.</pre>
+                </details>
                 <div class="swarm-editorial-surface">
                   <div class="verdict-banner swarm-pm-editorial" id="verdict-banner">
                     <div class="d-flex justify-content-between align-items-start flex-wrap gap-3">
@@ -890,6 +1095,7 @@
         <div class="table-card-custom mb-4">
           <div class="table-header-control">
             <h3 class="card-title mb-0">Open Positions (MTM)</h3>
+            <button type="button" id="ph-ledger" class="btn-custom btn-custom-light btn-custom-sm"><i class="bi bi-pie-chart"></i> Ask a what-if</button>
             <span class="badge-table success" id="pos-table-meta">0 active</span>
           </div>
           <div class="table-responsive">
@@ -936,7 +1142,7 @@
           <div class="d-flex align-items-center justify-content-between flex-wrap gap-3">
             <div>
               <h3 class="card-title">Workstation Data Maintenance</h3>
-              <p class="page-subtitle mt-1">Permanently resets SQLite positions, trades, controls, and saved runs back to initial paper capital after explicit confirmation.</p>
+              <p class="page-subtitle mt-1">Permanently resets SQLite positions, trades, controls, saved replays, evaluation history, and saved runs back to initial paper capital after explicit confirmation.</p>
             </div>
             <button type="button" class="btn-custom btn-custom-outline-danger" id="btn-open-reset-page">Reset Workstation Data...</button>
           </div>
@@ -952,12 +1158,29 @@
     <div class="ws-view" id="view-assistant" data-view-panel="assistant" hidden>
       <section id="assistant-workspace" class="assistant-workspace is-empty">
         <div class="assistant-hero-greeting" id="assistant-hero-greeting">
-          <h1 class="assistant-hero-title">What we are researching today?</h1>
+          <h1 class="assistant-hero-title">What are we researching today?</h1>
         </div>
 
         <div class="assistant-stream" id="assistant-messages" aria-live="polite"></div>
 
         <form class="assistant-composer" id="assistant-chat-form">
+          <div class="sl-bar">
+            <button type="button" id="sl-toggle" aria-expanded="false" aria-controls="sl-options"><i class="bi bi-bezier2"></i> Strategy Lab</button>
+            <button type="button" id="ph-toggle" aria-expanded="false" aria-controls="ph-options"><i class="bi bi-pie-chart"></i> Portfolio What-if</button>
+            <div id="ph-options" hidden>
+              <button type="button" data-ph="all">Market drop</button>
+              <button type="button" data-ph="largest">Largest holding</button>
+              <button type="button" data-ph="mix">Mixed moves</button>
+              <button type="button" data-ph="buy">Buy shares</button>
+            </div>
+            <div id="sl-options" hidden>
+              <span id="sl-mode"></span>
+              <button type="button" id="sl-new">New draft</button>
+              <button type="button" data-sl-example="0">RSI reversal</button>
+              <button type="button" data-sl-example="1">SMA trend</button>
+              <button type="button" data-sl-example="2">Breakout</button>
+            </div>
+          </div>
           <textarea rows="1" class="assistant-input" id="assistant-input" placeholder="Ask about any stock, backtest metrics, web news, paper order, or describe a custom strategy..." autocomplete="off"></textarea>
           <button type="submit" class="btn-custom btn-custom-primary" id="btn-assistant-send">
             <span>Send</span>
@@ -977,7 +1200,7 @@
       <div class="footer-right">
         <ul class="footer-links">
           <li><a href="#terminal" class="footer-link" id="foot-research">Research Lab</a></li>
-          <li><a href="#backtest" class="footer-link" id="foot-backtest">Time-Machine</a></li>
+          <li><a href="#backtest" class="footer-link" id="foot-backtest">Backtest</a></li>
           <li><a href="#ledger" class="footer-link" id="foot-ledger">Paper Ledger</a></li>
           <li><span class="footer-link">Engine Active <span class="status-dot"></span></span></li>
         </ul>
@@ -1059,6 +1282,10 @@
   <script src="/static/assets/libs/apexcharts/apexcharts.min.js"></script>
   <script src="/static/motion.js?v=8"></script>
   <script src="/static/charts.js?v=8"></script>
-  <script src="/static/app.js?v=28"></script>
+  <script src="/static/evaluation.js?v=1"></script>
+  <script src="/static/replay.js?v=1"></script>
+  <script src="/static/strategy-lab.js?v=2"></script>
+  <script src="/static/hypotheses.js?v=1"></script>
+  <script src="/static/app.js?v=32"></script>
 </body>
 </html>

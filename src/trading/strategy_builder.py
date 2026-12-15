@@ -102,144 +102,21 @@ def generate_strategy_python(slug: str, name: str, description: str, rules: dict
     safe_name = name.replace('"', "'")
     safe_desc = description.replace('"', "'")
     return f'''"""Custom Strategy: {safe_name} — {safe_desc}"""
-import math
-import yfinance as yf
 import pandas as pd
-import numpy as np
-from indian_fees import compute_fees
+
 
 STRATEGY_SLUG = {json.dumps(slug)}
 RULE_SPEC = {repr(r)}
 
 
-def _cmp_series(series: Any, op: str, threshold: float) -> Any:
-    """Compare a numeric pandas Series against threshold using string operator."""
-    if op == "gt":
-        return series > threshold
-    if op == "ge":
-        return series >= threshold
-    if op == "lt":
-        return series < threshold
-    return series <= threshold
-
-
 def compute_signals(df: pd.DataFrame) -> pd.DataFrame:
-    """Attach technical indicators and boolean buy_sig / sell_sig columns."""
-    out = df.copy()
-    closes = out["Close"].astype(float)
-    highs = out["High"].astype(float)
-    lows = out["Low"].astype(float)
-    vols = out["Volume"].astype(float)
-
-    sma_fast_n = int(RULE_SPEC.get("sma_fast", 20))
-    sma_trend_n = int(RULE_SPEC.get("sma_trend", 50))
-    ema_n = int(RULE_SPEC.get("ema_period", 20))
-    atr_n = int(RULE_SPEC.get("atr_period", 14))
-    atr_mult = float(RULE_SPEC.get("atr_mult", 1.5))
-    rsi_n = int(RULE_SPEC.get("rsi_period", 14))
-    brk_n = int(RULE_SPEC.get("breakout_window", 20))
-
-    delta = closes.diff()
-    gain = delta.where(delta > 0, 0.0).rolling(rsi_n).mean()
-    loss = (-delta.where(delta < 0, 0.0)).rolling(rsi_n).mean()
-    rs = gain / loss.replace(0, np.nan)
-    out["rsi"] = 100.0 - (100.0 / (1.0 + rs))
-    out["sma_fast"] = closes.rolling(sma_fast_n).mean()
-    out["sma_trend"] = closes.rolling(sma_trend_n).mean()
-    out["ema"] = closes.ewm(span=ema_n, adjust=False).mean()
-    prev_c = closes.shift(1)
-    tr = pd.concat([(highs - lows), (highs - prev_c).abs(), (lows - prev_c).abs()], axis=1).max(axis=1)
-    out["atr"] = tr.rolling(atr_n).mean()
-    out["kc_up"] = out["ema"] + atr_mult * out["atr"]
-    out["kc_low"] = out["ema"] - atr_mult * out["atr"]
-    out["don_hi"] = highs.rolling(brk_n).max().shift(1)
-    out["don_lo"] = lows.rolling(brk_n).min().shift(1)
-    out["vol_ratio"] = vols / vols.rolling(20).mean().replace(0, np.nan)
-
-    mode = str(RULE_SPEC.get("entry_mode", "rsi_trend_pullback"))
-    trend_series = out["ema"] if str(RULE_SPEC.get("trend_type", "sma")) == "ema" else out["sma_trend"]
-    rsi_buy_op = str(RULE_SPEC.get("rsi_buy_op", "le"))
-    rsi_buy_val = float(RULE_SPEC.get("rsi_buy_above", 55.0) if rsi_buy_op in ("gt", "ge") else RULE_SPEC.get("rsi_buy_below", 40.0))
-    rsi_sell_op = str(RULE_SPEC.get("rsi_sell_op", "ge"))
-    rsi_sell_val = float(RULE_SPEC.get("rsi_sell_below", 45.0) if rsi_sell_op in ("lt", "le") else RULE_SPEC.get("rsi_sell_above", 65.0))
-    vol_mult = float(RULE_SPEC.get("vol_spike_mult", 1.2))
-    exit_below_ema = bool(RULE_SPEC.get("exit_below_ema", mode == "keltner_breakout"))
-
-    rsi_buy_cond = _cmp_series(out["rsi"], rsi_buy_op, rsi_buy_val)
-    rsi_sell_cond = _cmp_series(out["rsi"], rsi_sell_op, rsi_sell_val)
-
-    if mode == "keltner_breakout":
-        out["buy_sig"] = (closes > out["kc_up"]) & rsi_buy_cond & (out["vol_ratio"] >= vol_mult)
-        out["sell_sig"] = ((closes < out["ema"]) if exit_below_ema else False) | rsi_sell_cond
-    elif mode == "volume_breakout":
-        out["buy_sig"] = (closes > out["don_hi"]) & (out["vol_ratio"] >= vol_mult)
-        out["sell_sig"] = (closes < out["don_lo"]) | (closes < out["sma_fast"])
-    elif mode == "sma_crossover":
-        out["buy_sig"] = (out["sma_fast"] > out["sma_trend"]) & (out["vol_ratio"] >= vol_mult)
-        out["sell_sig"] = out["sma_fast"] < out["sma_trend"]
-    else:
-        out["buy_sig"] = (
-            (closes > trend_series)
-            & rsi_buy_cond
-            & (out["vol_ratio"].fillna(1.0) >= min(vol_mult, 1.0))
-        )
-        out["sell_sig"] = rsi_sell_cond | (closes < trend_series * 0.985)
-    return out
+    from src.trading.simulation import compute_signals as calculate
+    return calculate(df, RULE_SPEC)
 
 
 def run_backtest(symbol: str = "RELIANCE.NS", period: str = "1y", capital: float = 100000.0):
-    """Run sandbox backtest with 2026 Indian statutory fee model."""
-    df = yf.Ticker(symbol).history(period=period, interval="1d")
-    if df is None or df.empty:
-        return {{"strategy": STRATEGY_SLUG, "symbol": symbol, "error": "no data"}}
-    sig_df = compute_signals(df)
-    stop_type = str(RULE_SPEC.get("stop_type", "pct"))
-    stop_pct = float(RULE_SPEC.get("stop_loss_pct", 0.0))
-    stop_atr_mult = float(RULE_SPEC.get("stop_atr_mult", 2.0))
-    tp_pct = float(RULE_SPEC.get("take_profit_pct", 0.0))
-
-    cash = float(capital)
-    pos_qty = 0
-    entry_px = 0.0
-    entry_atr = 0.0
-    entry_fees = 0.0
-    total_fees = 0.0
-    trades = []
-    for dt, row in sig_df.iterrows():
-        px = float(row["Close"])
-        dt_str = str(dt.date() if hasattr(dt, "date") else dt)
-        if pos_qty == 0 and bool(row["buy_sig"]):
-            qty = int((cash * 0.98) // (px * 1.005))
-            if qty > 0:
-                fb = compute_fees(qty, px, "BUY", "DELIVERY")
-                exec_px = px * 1.0005
-                cost = qty * exec_px + fb.total
-                if cost <= cash:
-                    cash -= cost
-                    pos_qty = qty
-                    entry_px = exec_px
-                    raw_atr = row["atr"] if "atr" in row else 0.0
-                    entry_atr = float(raw_atr) if pd.notna(raw_atr) else 0.0
-                    entry_fees = fb.total
-                    total_fees += fb.total
-                    trades.append({{"date": dt_str, "side": "BUY", "qty": qty, "price": round(exec_px, 2), "fees": round(fb.total, 2), "pnl": 0.0}})
-        elif pos_qty > 0:
-            if stop_type == "atr" and stop_atr_mult > 0 and entry_atr > 0:
-                hit_sl = px <= entry_px - stop_atr_mult * entry_atr
-            else:
-                hit_sl = stop_pct > 0 and px <= entry_px * (1.0 - stop_pct / 100.0)
-            hit_tp = tp_pct > 0 and px >= entry_px * (1.0 + tp_pct / 100.0)
-            if bool(row["sell_sig"]) or hit_sl or hit_tp:
-                fb = compute_fees(pos_qty, px, "SELL", "DELIVERY")
-                exec_px = px * 0.9995
-                pnl = (exec_px - entry_px) * pos_qty - entry_fees - fb.total
-                cash += pos_qty * exec_px - fb.total
-                total_fees += fb.total
-                trades.append({{"date": dt_str, "side": "SELL", "qty": pos_qty, "price": round(exec_px, 2), "fees": round(fb.total, 2), "pnl": round(pnl, 2)}})
-                pos_qty = 0
-                entry_atr = 0.0
-                entry_fees = 0.0
-    return {{"strategy": STRATEGY_SLUG, "symbol": symbol, "trades": len(trades), "total_fees_inr": round(total_fees, 2)}}
+    from src.trading.simulation import run_strategy
+    return run_strategy(STRATEGY_SLUG, symbol, period, rule_spec=RULE_SPEC, capital=capital)
 '''
 
 
@@ -632,6 +509,8 @@ def _maybe_llm_draft_summary(
     prompt_msgs = [{"role": "system", "content": sys_prompt}] + messages[-4:]
     try:
         resp = gateway.chat(prompt_msgs, stream=False, timeout=12.0)
+        if isinstance(resp, tuple):
+            resp = resp[0]
         txt = str(getattr(resp, "content", "") or "").strip()
         return txt or None
     except Exception:
@@ -641,6 +520,8 @@ def _maybe_llm_draft_summary(
 def _analyze_run_deterministically(question: str, run_detail: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """Compute exact sideways-market diagnostics, fee drag, and Buy&Hold comparison, then verify_report()."""
     m = run_detail.get("metrics") or {}
+    if not m or m.get("error"):
+        return "No simulation metrics are available.", verify_report("", {})
     eq = run_detail.get("equity") or []
     tr = run_detail.get("trades") or []
 
@@ -677,7 +558,7 @@ def _analyze_run_deterministically(question: str, run_detail: dict[str, Any]) ->
             f"**Deterministic Fee & Slippage Analysis ({symbol} · {m.get('product', 'DELIVERY')}):**",
             f"- **Statutory Taxes & Fees Paid:** ₹{fees:.2f} ({fee_pct_cap}% of initial ₹{capital:,.0f} capital across {len(tr)} simulated fills).",
             f"- **Gross P&L Before Fees vs Net P&L:** ₹{gross_pnl:.2f} gross → **₹{net_pnl:.2f} net** ({ret_pct:+.2f}% return).",
-            "- Each `DELIVERY` buy incurs 0.1% STT + 0.015% stamp duty + NSE/SEBI + 18% GST + 5 bps slippage, and each sell adds ₹15.93 CDSL DP charge + 0.1% STT.",
+            "- The fee total includes modeled slippage on each fill.",
         ]
     elif "buy" in q_low and "hold" in q_low or "compare" in q_low:
         alpha = round(ret_pct - bh_ret_pct, 2)
@@ -925,6 +806,8 @@ def save_custom_draft(draft_payload: dict[str, Any]) -> dict[str, Any]:
 
     slug = validated["slug"]
     kind = validated["kind"]
+    if slug in {*BUILTIN_STRATEGIES, "bull_bear_committee", "risk_audit", "quant_research", "auto"}:
+        raise ValueError("Choose a distinct name for a custom strategy or committee")
     saved_paths: list[str] = []
 
     if kind in ("backtest_strategy", "hybrid"):
@@ -975,6 +858,8 @@ def save_custom_draft(draft_payload: dict[str, Any]) -> dict[str, Any]:
 
 def delete_custom_item(kind: str, slug: str) -> dict[str, Any]:
     s = _slugify(slug)
+    if s in BUILTIN_STRATEGIES:
+        raise ValueError("Built-in strategies are protected")
     removed: list[str] = []
     if kind in ("strategy", "backtest_strategy", "hybrid"):
         reg = load_custom_strategies()

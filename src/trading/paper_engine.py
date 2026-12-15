@@ -1,5 +1,6 @@
 """SQLite-backed paper trading engine for NSE/BSE (INR)."""
 import json
+import math
 import sqlite3
 from pathlib import Path
 from datetime import datetime
@@ -7,6 +8,24 @@ from .ticker import normalize
 from .indian_fees import compute_fees, normalize_product
 
 DB_PATH = Path("data/paper.db")
+
+def read_portfolio_snapshot() -> tuple[float, list[dict]]:
+    """Read consistent paper holdings without initializing tables, migrations or NAV controls."""
+    if not DB_PATH.exists():
+        return 1_000_000.0, []
+    conn = sqlite3.connect(DB_PATH.resolve().as_uri() + "?mode=ro", uri=True)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN")
+        account = conn.execute("SELECT cash FROM account WHERE id=1").fetchone()
+        if account is None:
+            raise ValueError("Open the Ledger to initialize the paper account.")
+        return float(account["cash"]), [dict(row) for row in conn.execute("SELECT * FROM positions")]
+    except sqlite3.Error as exc:
+        raise ValueError("Could not read the paper portfolio. Check the Ledger and retry.") from exc
+    finally:
+        conn.close()
+
 
 class PaperEngine:
     max_drawdown_pct = 15.0  # class-level default
@@ -24,6 +43,9 @@ class PaperEngine:
         self._migrate_delisted_hdfc()
         row = self.conn.execute("SELECT capital FROM account WHERE id=1").fetchone()
         self.peak_nav = float(row["capital"]) if row and row["capital"] else 1000000.0
+        peak = self.conn.execute("SELECT value FROM controls WHERE key='peak_nav'").fetchone()
+        if peak:
+            self.peak_nav = float(peak["value"])
         self._sector_cache_ttl = 30 * 24 * 3600
         self._sector_cache = {}     # symbol -> (sector, expiry_ts)
 
@@ -75,9 +97,8 @@ class PaperEngine:
         }
 
     def _ensure_account(self):
-        if self.conn.execute("SELECT COUNT(*) FROM account").fetchone()[0] == 0:
-            self.conn.execute("INSERT INTO account (capital, cash) VALUES (?,?)", (1000000.0, 1000000.0))
-            self.conn.commit()
+        with self.conn:
+            self.conn.execute("INSERT OR IGNORE INTO account VALUES (1, 1000000, 1000000)")
 
     def _migrate_delisted_hdfc(self):
         """Idempotently purge legacy delisted HDFC.NS positions/trades and refund cost basis to cash."""
@@ -140,7 +161,17 @@ class PaperEngine:
             positions_value += price * p["qty"]
             unrealized += (price - p["avg_price"]) * p["qty"]
         total_nav = cash + positions_value
-        if total_nav > self.peak_nav:
+        peak = self.conn.execute("SELECT value FROM controls WHERE key='peak_nav'").fetchone()
+        if peak:
+            self.peak_nav = float(peak["value"])
+        if total_nav > self.peak_nav and math.isfinite(total_nav):
+            nested = self.conn.in_transaction
+            self.conn.execute(
+                "INSERT INTO controls VALUES ('peak_nav', ?) ON CONFLICT(key) DO UPDATE "
+                "SET value=excluded.value WHERE CAST(value AS REAL) < ?", (str(total_nav), total_nav)
+            )
+            if not nested:
+                self.conn.commit()
             self.peak_nav = total_nav
         drawdown_pct = max(0.0, (self.peak_nav - total_nav) / self.peak_nav * 100) if self.peak_nav else 0.0
         halted = self.is_halted()
@@ -179,7 +210,23 @@ class PaperEngine:
         self._sector_cache[tkr] = (sector, now + self._sector_cache_ttl)
         return sector
 
-    def place_order(self, symbol, side, qty, price, product="DELIVERY", slippage_bps=5, dp_charge=15.93):
+    def place_order(self, symbol, side, qty, price, product="DELIVERY", slippage_bps=5, dp_charge=15.93, *, proposal_id=None):
+        if not symbol or not symbol.strip() or side.upper() not in ("BUY", "SELL"):
+            return {"status": "rejected", "reason": "Invalid symbol or side"}
+        if not isinstance(qty, int) or isinstance(qty, bool) or qty <= 0 or not math.isfinite(price) or price <= 0:
+            return {"status": "rejected", "reason": "Positive quantity and finite positive price required"}
+        with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            if proposal_id:
+                key = "order:" + proposal_id
+                if self.conn.execute("SELECT 1 FROM controls WHERE key=?", (key,)).fetchone():
+                    return {"status": "rejected", "reason": "Order already submitted"}
+            result = self._fill(symbol, side, qty, price, product, slippage_bps, dp_charge)
+            if proposal_id:
+                self.conn.execute("INSERT INTO controls VALUES (?, ?)", (key, result["status"]))
+            return result
+
+    def _fill(self, symbol, side, qty, price, product, slippage_bps, dp_charge):
         try:
             symbol = normalize(symbol)
         except ValueError as exc:
@@ -187,7 +234,7 @@ class PaperEngine:
         side = side.upper()
         if self.is_halted():
             return {"status": "rejected", "reason": "trading halted via /halt kill switch"}
-        nav_data = self.get_nav({})
+        nav_data = self.get_nav({symbol: price})
         if nav_data.get("kill_switch"):
             return {"status": "rejected", "reason": f"kill switch triggered: drawdown {nav_data.get('drawdown_pct',0):.1f}% >= {self.max_drawdown_pct}%"}
 
@@ -199,8 +246,9 @@ class PaperEngine:
 
         total_nav = nav_data.get("total_nav", 1000000.0)
         position_value = qty * price
-        if side == "BUY" and position_value > total_nav * (self.max_position_pct / 100):
-            return {"status": "rejected", "reason": f"position value {position_value:.2f} exceeds {self.max_position_pct}% of NAV ({total_nav:.2f})"}
+        held = sum(p["qty"] for p in positions if p["symbol"] == symbol)
+        if side == "BUY" and (held + qty) * price > total_nav * (self.max_position_pct / 100):
+            return {"status": "rejected", "reason": f"position value {(held + qty) * price:.2f} exceeds {self.max_position_pct}% of NAV ({total_nav:.2f})"}
 
         if side == "BUY":
             target_sector = self._get_sector(symbol)
@@ -219,7 +267,7 @@ class PaperEngine:
                 product = normalize_product(existing["product"])
         fees = compute_fees(qty, price, side, product, slippage_bps, dp_charge)
         exec_price = price * (1 + (slippage_bps/10000.0 if side=="BUY" else -slippage_bps/10000.0))
-        cost = qty * exec_price + fees.total
+        cost = qty * price + fees.total
         cash = self.get_cash()
         if side == "BUY":
             if cost > cash:
@@ -241,7 +289,7 @@ class PaperEngine:
             if not pos or pos["qty"] < qty:
                 return {"status": "rejected", "reason": "insufficient position"}
             new_qty = pos["qty"] - qty
-            proceeds = qty * exec_price - fees.total
+            proceeds = qty * price - fees.total
             new_cash = cash + proceeds
             if new_qty == 0:
                 self.conn.execute("DELETE FROM positions WHERE symbol=?", (symbol,))
@@ -252,10 +300,10 @@ class PaperEngine:
                           (symbol, side, qty, exec_price, product, json.dumps(fees.__dict__), datetime.now().isoformat()))
         self.conn.execute("INSERT INTO audit (event, detail, ts) VALUES (?,?,?)",
                           ("ORDER", json.dumps({"symbol": symbol, "side": side, "qty": qty, "price": exec_price, "product": product, "fees": fees.__dict__}), datetime.now().isoformat()))
-        self.conn.commit()
-        # update peak nav after order
+        # Keep fill and proposal receipt in one transaction.
         nav = self.get_nav({})
         fees_dict = dict(fees.__dict__)
         return {"status": "filled", "symbol": symbol, "side": side, "qty": qty, "product": product,
                 "exec_price": round(exec_price, 2), "fees": fees_dict, "total_fees": fees_dict["total"],
+                "net_cash_impact": round(cost if side == "BUY" else proceeds, 2),
                 "cash": round(nav["cash"], 2), "kill_switch": nav.get("kill_switch", False)}

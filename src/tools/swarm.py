@@ -12,7 +12,7 @@ class SwarmTool(BaseTool):
     parameters = {
         "type": "object",
         "properties": {
-            "preset": {"type": "string", "enum": ["bull_bear_committee", "quant_research", "risk_audit"],
+            "preset": {"type": "string", "enum": ["auto", "bull_bear_committee", "quant_research", "risk_audit"],
                        "description": "Which committee to run"},
             "target": {"type": "string", "description": "Symbol (e.g. RELIANCE) or topic (e.g. 'NSE market outlook')"},
             "market": {"type": "string", "description": "Market code, default IN for NSE/BSE", "default": "IN"},
@@ -23,7 +23,9 @@ class SwarmTool(BaseTool):
     readonly = False
 
     def execute(self, preset: Any = "", target: Any = "", market: Any = "IN", max_iterations: Any = 15, **kwargs: Any) -> str:
+        if preset not in self.parameters["properties"]["preset"]["enum"]:
+            return json.dumps({"error": "Unsupported research preset"})
         cancel_event = threading.Event()
-        result = run_swarm(str(preset), str(target), str(market), int(max_iterations), event_callback=None, cancel_event=cancel_event)
+        result = run_swarm(str(preset), str(target), str(market), int(max_iterations), event_callback=None, cancel_event=cancel_event, private=False)
         # Convert result to JSON string for the agent
         return json.dumps(result, default=str, indent=2)

@@ -14,9 +14,9 @@ risk_audit:
         stamp duty (0.015% buy, 0.003% sell), DP charges (15.93 per sell),
         GST (18% on brokerage+exchange+SEBI), slippage modeling.
         Check max drawdown kill-switch proximity (if drawdown > 15% trigger halt).
-        Read SQLite paper.db and audit_log.json for compliance.
+        Use paper_audit_log only if granted. Otherwise give a public risk review and flag unavailable private evidence.
         All prices in INR.
-      tools: [market_data, paper_trade, paper_audit_log, stock_fundamentals, read_file, load_skill]
+      tools: [market_data, paper_audit_log, stock_fundamentals, read_file, load_skill]
       readonly: true
       max_iterations: 6
 
@@ -28,7 +28,7 @@ risk_audit:
         and a go/no-go verdict.
         Reference specific audit_log.json entries and metrics.json data.
         Do NOT re-fetch data.
-      tools: [read_file, write_file, load_skill]
+      tools: [read_file, load_skill]
       readonly: false
       max_iterations: 6
 

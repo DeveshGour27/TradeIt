@@ -88,7 +88,7 @@ def _extract_manifest_verdict(text: str) -> str:
 
 def build_swarm_manifest(run_dir: Path, preset: str, target: str,
                          market: str, roles: List[str], status: str = "completed",
-                         verdict: str | None = None) -> None:
+                         verdict: str | None = None, plan: dict | None = None) -> None:
     """Write a unified swarm_manifest.json after the swarm completes.
 
     Contains: preset, target, market, role list, verdict, pm_report,
@@ -116,6 +116,7 @@ def build_swarm_manifest(run_dir: Path, preset: str, target: str,
                         resolved_verdict = _extract_manifest_verdict(pm_report)
 
     manifest = {
+        "plan": plan or {},
         "preset": preset,
         "target": target,
         "market": market,

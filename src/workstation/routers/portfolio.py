@@ -89,7 +89,7 @@ def fee_preview(req: FeePreviewRequest) -> dict[str, Any]:
         "product": product,
         "turnover": turnover,
         "fees": fb.__dict__,
-        "net_cash_impact": round(req.qty * exec_price + fb.total if side == "BUY" else req.qty * exec_price - fb.total, 2),
+        "net_cash_impact": round(turnover + fb.total if side == "BUY" else turnover - fb.total, 2),
     }
 
 
