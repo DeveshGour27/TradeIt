@@ -37,3 +37,41 @@ jobs:
 
       - name: Type check with mypy
         run: mypy src/
+
+  studio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Browser and coverage dependencies
+        run: |
+          pip install -e ".[browser,dev,ml]" pytest-cov
+          playwright install --with-deps chromium
+      - name: Offline tests with optional models
+        run: pytest -q --cov=src --cov-report=term --cov-report=xml:coverage.xml
+      - name: Build isolated Studio stack and check readiness
+        run: |
+          docker compose up -d --build
+          curl --retry 30 --retry-all-errors --retry-delay 2 -fsS http://127.0.0.1:8000/health
+      - name: Check PostgreSQL sessions on an ephemeral CI database
+        run: |
+          curl -fsS -c /tmp/studio.cookies -H 'Content-Type: application/json' -d '{"username":"ci_test","password":"only-for-ci-123"}' http://127.0.0.1:8000/api/studio/session/register
+          curl -fsS -b /tmp/studio.cookies http://127.0.0.1:8000/api/studio/ledger | grep '"positions":\[\]'
+      - name: Exercise synthetic dashboards on desktop and mobile
+        run: python scripts/studio_browser.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: studio-browser-and-coverage
+          path: |
+            artifacts/studio
+            coverage.xml
+      - name: Show logs on failure
+        if: failure()
+        run: docker compose logs --tail=80
+      - name: Stop disposable CI stack
+        if: always()
+        run: docker compose down -v

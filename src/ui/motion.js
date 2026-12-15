@@ -1,11 +1,10 @@
-/* TradeIt Motion Engine — Kinetic Telemetry Counters + Scroll-Linked Choreography */
+/* TradeIt Motion Engine — Value Feedback + Scroll-Linked Choreography */
 (function () {
   const prefersReduced =
     typeof window !== "undefined" &&
     window.matchMedia &&
     window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-  const _activeAnimations = new WeakMap();
   const _currentValues = new WeakMap();
 
   function formatNumber(val, format) {
@@ -52,50 +51,22 @@
   function animateValue(el, targetValue, opts = {}) {
     if (!el) return;
     const format = opts.format || el.dataset.format || "dec2";
-    const duration = prefersReduced ? 0 : opts.duration || 480;
+    const previous = _currentValues.get(el);
     const target = Number(targetValue);
-    if (!Number.isFinite(target)) {
+    if (targetValue == null || targetValue === "" || !Number.isFinite(target)) {
       el.textContent = "--";
+      _currentValues.delete(el);
       return;
     }
-
-    const prevFrame = _activeAnimations.get(el);
-    if (prevFrame) cancelAnimationFrame(prevFrame);
-
-    const startVal = _currentValues.has(el) ? _currentValues.get(el) : 0;
-    if (duration <= 0 || Math.abs(target - startVal) < 0.0001) {
-      _currentValues.set(el, target);
-      el.textContent = formatNumber(target, format);
-      return;
+    // Keep the exact amount readable throughout the transition.
+    el.textContent = formatNumber(target, format);
+    _currentValues.set(el, target);
+    if (!prefersReduced && previous !== target && el.animate) {
+      el.animate([
+        {opacity:0.6, transform:"translateY(4px)"},
+        {opacity:1, transform:"translateY(0)"}
+      ], {duration:opts.duration ?? 300, easing:"ease-out"});
     }
-
-    const cell = el.closest(".tele-cell, .kpi-card, .mini-stat, .hero-quote-box");
-    if (cell && _currentValues.has(el)) {
-      cell.classList.remove("flash-up", "flash-down");
-      void cell.offsetWidth;
-      if (target > startVal) cell.classList.add("flash-up");
-      else if (target < startVal) cell.classList.add("flash-down");
-      setTimeout(() => cell.classList.remove("flash-up", "flash-down"), 380);
-    }
-
-    const startTs = performance.now();
-    function tick(now) {
-      const elapsed = now - startTs;
-      const t = Math.min(1, elapsed / duration);
-      // Expo ease out for crisp mechanical telemetry settle
-      const eased = t === 1 ? 1 : 1 - Math.pow(2, -10 * t);
-      const val = startVal + (target - startVal) * eased;
-      _currentValues.set(el, val);
-      el.textContent = formatNumber(val, format);
-      if (t < 1) {
-        _activeAnimations.set(el, requestAnimationFrame(tick));
-      } else {
-        _currentValues.set(el, target);
-        el.textContent = formatNumber(target, format);
-        _activeAnimations.delete(el);
-      }
-    }
-    _activeAnimations.set(el, requestAnimationFrame(tick));
   }
 
   function animateSvgPaths(container) {

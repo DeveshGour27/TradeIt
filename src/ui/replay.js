@@ -3,7 +3,7 @@
   const el = id => document.getElementById("tm-" + id);
   const key = "tradeit.replay.v1";
   const accounts = {you:"You", model:"ML trader", passive:"Buy & hold"};
-  const colors = {you:"#148450", model:"#7564cb", passive:"#bb710e"};
+  const colors = {you:"var(--plot-primary)", model:"var(--plot-cyan)", passive:"var(--plot-gold)"};
   const money = n => "₹" + n.toLocaleString("en-IN", {minimumFractionDigits:2,maximumFractionDigits:2});
   const pct = n => (n > 0 ? "+" : "") + n.toFixed(2) + "%";
   const dateLabel = d => new Date(d + "T00:00:00Z").toLocaleDateString("en-GB", {day:"numeric",month:"short", year:"numeric",timeZone:"UTC"});
@@ -108,9 +108,7 @@
 
   function chart() {
     if (!run || !el("candles").clientWidth) return;
-    window.TradeItCharts.renderCandleChart(el("candles"),run.bars,run.symbol,b => {
-      text("ohlc", `${dateLabel(b.date)} · O ${b.open.toFixed(2)}   H ${b.high.toFixed(2)}   L ${b.low.toFixed(2)}   C ${b.close.toFixed(2)}`);
-    });
+    window.TradeItCharts.renderCandleChart(el("candles"),run.bars,run.symbol,money);
   }
 
   function race() {
@@ -121,24 +119,16 @@
     el("scores").innerHTML = names.map(name => {
       const account = run.accounts[name];
       return `<div style="--series:${colors[name]}"><b>${accounts[name]}</b>
-        <strong>${pct(returns(last[name]))}</strong><span>${money(last[name])}</span>
+        <strong>${pct(returns(last[name]))}</strong>${name==="you"?"":"<span>"+money(last[name])+"</span>"}
         <small>Max drawdown ${pct(account.drawdown)} · ${account.fills} fills</small></div>`;
     }).join("");
-    const values = run.curve.flatMap(row => names.map(n => returns(row[n])));
-    const lo = Math.min(-.1,...values), hi = Math.max(.1,...values);
-    const y = v => 146-132*(v-lo)/(hi-lo);
-    el("race").innerHTML = [lo,0,hi].map(v => `<line x1="73" x2="795" y1="${y(v)}" y2="${y(v)}" stroke="currentColor" opacity=".14"/>
-      <text x="0" y="${y(v)+4}" fill="currentColor" font-size="13">${pct(v)}</text>`).join("") +
-      names.reverse().map(n => {
-        const points = run.curve.map((row,i) => [73+720*i/Math.max(1,run.version),y(returns(row[n]))]);
-        const [x,end] = points.at(-1);
-        return `<polyline fill="none" stroke="${colors[n]}" stroke-width="2.7" stroke-linejoin="round" points="${points.join(" ")}"/><circle fill="${colors[n]}" r="4" cx="${x}" cy="${end}"/>`;
-      }).join("");
-    text("axis",run.version ? dateLabel(run.curve[0].date) + " → " + dateLabel(last.date) + " · Net returns at the close" : "Advance one session to begin tracking returns.");
+    const series = Object.fromEntries(names.map(n=>[accounts[n],run.curve.map(row=>returns(row[n]))]));
+    window.TradeItCharts.renderSeries(el("race"),series,run.curve.map(row=>row.date),pct);
+    text("axis",run.version ? "Net returns at the close" : "Advance one session to begin tracking returns.");
     el("final").hidden = !run.finished;
     if (run.finished) {
       const gap = returns(last.you)-returns(last.model);
-      text("final",`Replay complete · Your return ${pct(returns(last.you))} · ${Math.abs(gap).toFixed(2)} percentage points ${gap >= 0 ? "ahead of" : "behind"} ML · Total fees ${money(run.accounts.you.fees)}`);
+      text("final",`Replay complete · ${Math.abs(gap).toFixed(2)} percentage points ${gap >= 0 ? "ahead of" : "behind"} ML · Total fees ${money(run.accounts.you.fees)}`);
     }
   }
 
@@ -162,7 +152,7 @@
   function render() {
     const last = run.bars.at(-1), a = run.accounts.you;
     text("date",dateLabel(last.date));
-    text("source", run.symbol + " · " + run.source + " · Virtual portfolio");
+    text("source", run.source + " · Virtual portfolio");
     text("counter",run.version + " / " + run.sessions + " sessions");
     el("progress").max = run.sessions;
     el("progress").value = run.version;

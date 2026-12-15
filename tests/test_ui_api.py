@@ -17,7 +17,7 @@ def test_ui_root_and_static_assets():
     assert "TradeIt" in resp.text
     for nav_label in ("Terminal", "Backtest", "Swarm", "Ledger", "Halt"):
         assert nav_label in resp.text
-    for asset in ("/static/styles.css", "/static/motion.js", "/static/charts.js", "/static/app.js"):
+    for asset in ("/static/styles.css", "/static/visual.css", "/static/motion.js", "/static/charts.js", "/static/app.js"):
         r = client.get(asset)
         assert r.status_code == 200, asset
         if asset == "/static/app.js":

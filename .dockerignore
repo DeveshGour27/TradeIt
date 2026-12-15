@@ -1,0 +1,9 @@
+*
+!pyproject.toml
+!README.md
+!LICENSE
+!providers.yaml
+!src/
+!strategies/
+**/__pycache__
+**/*.pyc

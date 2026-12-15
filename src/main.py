@@ -20,6 +20,7 @@ from src.chatbot import router as chatbot_router
 from src.cli import build_catalog
 from src.providers.gateway import FreeTierGateway
 from src.trading.paper_engine import PaperEngine
+from src.studio.api import install as install_studio
 from src.workstation import router as workstation_router
 from src.workstation.utils import evaluate_chat_grounding
 
@@ -28,6 +29,7 @@ UI_DIR = Path(__file__).resolve().parent / "ui"
 app = FastAPI(title="TradeIt")
 app.include_router(workstation_router)
 app.include_router(chatbot_router)
+install_studio(app)
 
 if UI_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(UI_DIR)), name="static")
@@ -239,7 +241,7 @@ def run_cli():
 
 
 def run_serve():
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    uvicorn.run(app, host="127.0.0.1", port=8000)
 
 
 def cli_entry():

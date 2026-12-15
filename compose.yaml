@@ -1,0 +1,53 @@
+services:
+  web:
+    build: .
+    ports: ["127.0.0.1:8000:8000"]
+    volumes: ["ledger:/app/data"]
+    environment:
+      STUDIO_DATABASE_URL: postgresql://studio:${POSTGRES_PASSWORD:-localstudio}@db/studio
+      STUDIO_REDIS_URL: redis://queue:6379/0
+      STUDIO_HTTPS: ${STUDIO_HTTPS:-0}
+    depends_on:
+      db: {condition: service_healthy}
+      queue: {condition: service_healthy}
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: studio
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-localstudio}
+    volumes: ["accounts:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "studio"]
+      interval: 4s
+      timeout: 3s
+      retries: 15
+  queue:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 4s
+      timeout: 3s
+      retries: 15
+  worker:
+    build: .
+    command: ["celery", "-A", "src.studio.jobs:worker", "worker", "--concurrency=2", "--loglevel=INFO"]
+    environment:
+      STUDIO_REDIS_URL: redis://queue:6379/0
+    depends_on:
+      queue: {condition: service_healthy}
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    profiles: ["monitor"]
+    volumes: ["./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+  grafana:
+    image: grafana/grafana:12.1.0
+    profiles: ["monitor"]
+    ports: ["127.0.0.1:3000:3000"]
+    volumes:
+      - ./deploy/grafana:/etc/grafana/provisioning:ro
+      - ./deploy/dashboard.json:/var/lib/grafana/dashboards/studio.json:ro
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-localstudio}
+volumes:
+  accounts:
+  ledger:

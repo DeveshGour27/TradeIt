@@ -325,8 +325,8 @@ def _quantitative_pm(snap: dict[str, Any], tech: dict[str, Any], fund_risk: dict
     target_price = round(float(tgt_fund), 2) if (_is_finite_num(tgt_fund) and float(tgt_fund) > px) else round(max(hi, px * 1.04), 2)
 
     rationale = (
-        f"Technical ({tech['stance'].upper()}, score {tech['score']}) + Valuation/Risk "
-        f"({fund_risk['stance'].upper()}, score {fund_risk['score']}) yield {verdict.upper()} at {px}."
+        f"Technical ({tech['stance'].upper()}) and valuation/risk "
+        f"({fund_risk['stance'].upper()}) yield {verdict.upper()} at {px}."
     )
     risk_note = "Monitor 15% drawdown kill-switch and 10% single-position cap."
     if halted:
@@ -339,6 +339,7 @@ def _quantitative_pm(snap: dict[str, Any], tech: dict[str, Any], fund_risk: dict
         "stop_loss": stop_loss,
         "target_price": target_price,
         "suggested_qty": max(0, suggested_qty),
+        "weights": {"technical": .55, "valuation": .45, "combined": combined},
         "rationale": rationale,
         "risks": risk_note,
         "model": "quantitative",

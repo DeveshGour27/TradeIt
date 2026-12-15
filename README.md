@@ -1,8 +1,128 @@
-# TradeIt — Indian equity research and analyst evaluation
+# TradeIt · Explainable market research and paper trading
 
-TradeIt records what its analysts predict and compares their calls with subsequent
-NSE/BSE price movements. Use the Terminal to generate a signal, run a committee
-in Swarm, then open **Research Lab → Analyst Lab** to inspect the results.
+TradeIt is a final-year software engineering project for studying Indian equities.
+It combines an analyst committee, a paper ledger, forward evaluation and
+walk-forward experiments. Every order is simulated.
+
+**[Open the local Studio](http://127.0.0.1:8000/studio)** ·
+[Experiment report](docs/studio-study.md) · [Measured results](docs/studio-results.json) ·
+[Architecture](Architecture.md) · [Local API reference](http://127.0.0.1:8000/docs)
+
+## Run the demo
+
+Use Python 3.11 or later in the repository root.
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[dev]"
+tradeit serve
+```
+
+On Windows PowerShell, activate with `.venv\Scripts\Activate.ps1`.
+Open **http://127.0.0.1:8000/studio**. The default synthetic demo runs with no
+market connection, login or LLM credentials after installation. Use **Quick tour**
+for a short walkthrough. The ticker seeds a generated path. Even when a real
+ticker is displayed, synthetic prices, headlines and holdings are invented.
+
+| Studio view | What to try |
+| --- | --- |
+| [Markets](http://127.0.0.1:8000/studio#markets) | Compare up to eight NSE/BSE equities on common dates. Filter gainers, low RSI or prices above SMA 50. Set a threshold alert. |
+| [Explainable AI](http://127.0.0.1:8000/studio#explain) | Inspect analyst disagreements, rule weights when applicable, technical inputs, claim matches and missing evidence. |
+| [Portfolio risk](http://127.0.0.1:8000/studio#risk) | Compare current holdings with NIFTY 50. Stress equity values, inspect sector weights and correlations, and examine drawdown, VaR, beta, Sharpe and Sortino. |
+| [Optimization](http://127.0.0.1:8000/studio#optimize) | Change SMA windows, stops, targets and initial capital. Inspect three test folds, parameter heatmap, costs and model explanations. |
+| [Data quality](http://127.0.0.1:8000/studio#health) | Inspect source, date, incomplete bars, duplicates, gaps, response time, API errors, cache share, model usage and estimated token cost. |
+| [Account](http://127.0.0.1:8000/studio#settings) | Register a personal Studio profile. Saved watchlists, alerts and simulated orders are separate per account. |
+
+**Explore the charts** · Hover or tap a point to inspect it. Click to pin or
+release the details. With the chart focused, use the arrow keys to step through
+sessions, Enter to pin and Escape to clear. Zoom with + or −, then drag the
+range slider to move through history. Select a legend entry to hide a series.
+The workstation price chart switches between candles and an area view. The
+backtest comparison requires matching trading dates. The handshake, chart
+reveals and panel transitions respect your device's reduced motion preference.
+
+Use the header buttons to change theme, print or save a PDF, or download the
+current report as JSON. The installable web shell caches public assets only.
+Keep the server running for calculations. In **Market data** mode the minute
+stream refreshes daily quotes over WebSocket. Alerts run on the open Markets
+page when visible symbols refresh. They are in-page notifications. Yahoo
+quotes may be delayed or cached. Headline sentiment counts a small vocabulary
+of positive and negative words and can miss context.
+
+## Choose the right server
+
+**Local workstation** · `tradeit serve` now binds to loopback (127.0.0.1) and starts the full single-user app at
+[the workstation](http://127.0.0.1:8000/). The sidebar opens Studio with the
+current Indian equity. Signed-out Studio market mode reads the local paper
+portfolio. Signing in selects a separate personal paper ledger. Local reset
+does not delete Studio accounts. The workstation exposes local agent tools
+and unauthenticated state-changing routes. Keep it on a trusted machine.
+
+To enable optional local AI, copy `.env.example` to `.env` and set the appropriate
+provider key. Market-mode analysis may send a portfolio summary to that
+provider. The synthetic and hosted paths use deterministic analyst rules.
+Confidence scores are uncalibrated. The local Analyst Lab tracks actual calls,
+their model names and subsequent outcomes separately from backtests.
+
+**Hosted Studio** · Use this entry point for a restricted demo without the
+workstation's chat, reset, filesystem or code execution endpoints.
+
+```bash
+# Standalone, with SQLite and synchronous optimization
+python -m uvicorn src.studio.hosted:app --host 127.0.0.1 --port 8000
+
+# Or launch the container stack instead
+docker compose up --build
+# Optional monitoring profile
+docker compose --profile monitor up --build
+```
+
+The stack binds the web app to loopback on port 8000. PostgreSQL stores Studio
+accounts, hashed session tokens and preferences. Each account has its own
+SQLite paper database in the ledger volume. Back up both volumes together.
+Redis carries grid tasks to Celery and stores their results for ten minutes.
+The monitoring profile provisions Prometheus and [Grafana](http://127.0.0.1:3000).
+The included local Grafana credentials are `admin` / `localstudio`.
+
+Configure `POSTGRES_PASSWORD` (URL-safe) and `GRAFANA_PASSWORD` before first
+start. For a network deployment, use HTTPS, set `STUDIO_HTTPS=1`, forward
+WebSocket upgrades, restrict access to metrics and set request and signup
+limits at the proxy. Use a single web instance with persistent disk. This is
+a demo deployment configuration. It lacks password recovery, verified email,
+distributed rate limiting and independent production security validation.
+
+| Optional dependency or setting | Purpose |
+| --- | --- |
+| `pip install -e ".[ml]"` | Adds random forest and XGBoost with TreeSHAP. The base install runs logistic regression, two SMA strategies, random and passive baselines. |
+| `pip install -e ".[hosted]"` | Adds psycopg and Celery with Redis. Compose includes these and the ML extra. |
+| `STUDIO_DATABASE_URL` | PostgreSQL connection URI for accounts. Defaults to local SQLite when unset. |
+| `STUDIO_REDIS_URL` | Enables queued grids. Run `celery -A src.studio.jobs:worker worker --concurrency=2` using the same URI. |
+| `GET /metrics` | Process-local counters and rolling p95 latency for Prometheus. |
+
+## What the experiment found
+
+In the [seeded reference run](docs/studio-results.json), 64 candidates were
+evaluated per fold. The selected rule returned **24.27%** over the synthetic
+test windows, compared with **21.61%** for fixed SMA and **60.77%** for the
+passive baseline. The final optimized fold lost 4.64%. These are generated
+paths for testing the experiment design. They provide no evidence of real
+investment performance.
+
+```bash
+python -m scripts.studio_benchmark
+pytest -q
+ruff check .
+mypy src
+docker compose --profile monitor config --quiet
+```
+
+For browser verification, start the server, install `.[browser]`, run
+`playwright install chromium`, then `python scripts/studio_browser.py`.
+The CI Studio job is configured to generate desktop and mobile screenshots,
+browser recordings, PDF reports and coverage XML as workflow artifacts.
+See the [presentation guide](docs/studio-study.md#three-minute-presentation)
+for a suggested demo sequence.
 
 ### Project scope and attribution
 
@@ -32,20 +152,6 @@ manager and single-stock committee against a learned baseline on matching dates.
 - **Persistence & Provenance** — `runs/<timestamp>/{code,logs,artifacts}`, `trace.jsonl`, `run_manifest.json`, SQLite store, and paper-trading ledger.
 - **Indian Market Focus** — NSE/BSE, INR (₹10,00,000 default), auto `.NS` normalization, IST market hours with after-hours flag.
 - **Indian Statutory Costs** — STT, stamp duty, GST, DP charges, and slippage modeled per 2026 rules (`DELIVERY` / `MIS`).
-
-## Quick Start
-
-```bash
-python -m venv .venv
-source .venv/bin/activate
-pip install -e ".[dev]"
-cp .env.example .env
-# Optional: set GROQ_API_KEY, MISTRAL_API_KEY, or OPENROUTER_API_KEY (falls back to MockGateway when unset)
-
-tradeit              # interactive CLI
-# or
-tradeit serve        # FastAPI server on :8000
-```
 
 ## Agent execution and evaluation
 
@@ -242,6 +348,9 @@ mypy src/
 TradeIt/
 ├── .github/workflows/ci.yml  # GitHub Actions CI (pytest, ruff, mypy)
 ├── src/                      # Core agent loop, providers, tools, trading, memory, swarm
+├── src/studio/               # Account, research and observability services
+├── deploy/                   # Prometheus and Grafana provisioning
+├── scripts/                  # Reproduction and browser checks
 ├── strategies/               # Built-in backtest strategies
 ├── skills/                   # Domain SKILL.md guides
 ├── tests/                    # Offline pytest suite

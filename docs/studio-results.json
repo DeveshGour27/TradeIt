@@ -1,0 +1,142 @@
+{
+  "source": "Synthetic demo, RELIANCE.NS seed",
+  "python": "3.14.10",
+  "numpy": "2.5.5",
+  "digest": "3e375ab2da469c6ccbf5a0994b554bdbf381bcfb4668b6258b37e74b6a7a9cb1",
+  "grid": {
+    "fast": [
+      5,
+      10,
+      15,
+      20
+    ],
+    "slow": [
+      25,
+      35,
+      45,
+      55
+    ],
+    "stops": [
+      3,
+      6
+    ],
+    "targets": [
+      8,
+      12
+    ],
+    "capital": 100000
+  },
+  "combinations": 64,
+  "folds": [
+    {
+      "fast": 5,
+      "slow": 25,
+      "stop": 6,
+      "target": 8,
+      "train": 80.744,
+      "trades": 11,
+      "first": "2024-12-18",
+      "last": "2025-04-14",
+      "test": 4.985,
+      "test_trades": 3
+    },
+    {
+      "fast": 5,
+      "slow": 25,
+      "stop": 6,
+      "target": 8,
+      "train": 90.01,
+      "trades": 14,
+      "first": "2025-04-15",
+      "last": "2025-08-08",
+      "test": 24.125,
+      "test_trades": 5
+    },
+    {
+      "fast": 5,
+      "slow": 45,
+      "stop": 6,
+      "target": 8,
+      "train": 143.684,
+      "trades": 18,
+      "first": "2025-08-11",
+      "last": "2025-12-04",
+      "test": -4.639,
+      "test_trades": 3
+    }
+  ],
+  "scores": [
+    {
+      "name": "Optimized SMA",
+      "total": 24.268,
+      "drawdown": 11.057,
+      "sharpe": 1.2686,
+      "sortino": 2.0007,
+      "volatility": 18.474,
+      "var95": 1.952,
+      "wins": 5,
+      "trades": 11,
+      "fees": 4323.56
+    },
+    {
+      "name": "Fixed SMA 10/30",
+      "total": 21.612,
+      "drawdown": 9.219,
+      "sharpe": 1.182,
+      "sortino": 1.8573,
+      "volatility": 17.913,
+      "var95": 1.909,
+      "wins": 5,
+      "trades": 8,
+      "fees": 2969.14
+    },
+    {
+      "name": "Buy and hold",
+      "total": 60.774,
+      "drawdown": 10.671,
+      "sharpe": 2.1995,
+      "sortino": 3.5028,
+      "volatility": 22.785,
+      "var95": 2.183,
+      "wins": 3,
+      "trades": 3,
+      "fees": 1284.15
+    },
+    {
+      "name": "Random",
+      "total": 23.293,
+      "drawdown": 7.94,
+      "sharpe": 1.3855,
+      "sortino": 2.2597,
+      "volatility": 16.043,
+      "var95": 1.54,
+      "wins": 32,
+      "trades": 58,
+      "fees": 21931.86
+    },
+    {
+      "name": "Logistic regression",
+      "total": 53.906,
+      "drawdown": 11.942,
+      "sharpe": 2.0152,
+      "sortino": 3.1785,
+      "volatility": 22.688,
+      "var95": 2.194,
+      "wins": 4,
+      "trades": 6,
+      "fees": 2244.91
+    }
+  ],
+  "warnings": [
+    "Random forest unavailable. Install the ML extra.",
+    "XGBoost unavailable. Install the ML extra."
+  ],
+  "runtime_ms": [
+    64.11,
+    120.79,
+    56.87,
+    56.66,
+    56.81
+  ],
+  "median_ms": 56.87
+}

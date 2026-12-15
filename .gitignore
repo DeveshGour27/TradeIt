@@ -33,3 +33,7 @@ htmlcov/
 # OS / Editor junk
 .DS_Store
 Thumbs.db
+
+# Browser verification outputs
+artifacts/studio/
+coverage.xml

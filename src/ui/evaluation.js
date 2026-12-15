@@ -156,7 +156,7 @@
     const source = {yfinance:"Yahoo Finance", disk_cache:"Cached", disk_cache_sliced:"Cached subset",
       unavailable:"Unavailable", loading:"Updating…"}[data.source] || data.source || "Source unknown";
     if (data.source === "loading") {
-      feed.textContent = source;
+      feed.textContent = "";
       feed.classList.remove("lab-warning");
       return source;
     }
@@ -172,9 +172,8 @@
     if (latest && !data.fetched_at) warnings.push("Fetch time unknown");
     if (data.dropped_bars) warnings.push(data.dropped_bars + " incomplete bars removed");
     if (data.fundamentals?.error || !data.fundamentals) warnings.push("Fundamentals unavailable");
-    if (data.provider_symbol && data.provider_symbol !== data.symbol) warnings.push("Alternate listing " + data.provider_symbol);
-    const details = [source];
-    if (latest) details.push("Last bar " + latest + (intraday ? " IST" : ""));
+
+    const details = [];
     if (data.fetched_at) details.push("Fetched " + date(data.fetched_at) + " IST");
     feed.textContent = [...details, ...warnings].join(" · ");
     feed.classList.toggle("lab-warning", Boolean(warnings.length));

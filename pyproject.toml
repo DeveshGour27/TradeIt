@@ -21,6 +21,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+ml = ["scikit-learn>=1.5", "xgboost-cpu>=2.1; platform_system == 'Linux'", "xgboost>=2.1; platform_system != 'Linux'"]
+hosted = ["psycopg[binary]>=3.2", "celery[redis]>=5.4"]
+browser = ["playwright>=1.49"]
 dev = [
     "pytest>=8.0",
     "ruff>=0.6",

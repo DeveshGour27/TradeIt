@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#111632">
+<title>TradeIt · Research Studio</title>
+<link rel="icon" href="/static/studio-icon.svg">
+<link rel="manifest" href="/static/studio.webmanifest">
+<link rel="stylesheet" href="/static/assets/libs/bootstrap-icons/bootstrap-icons.css">
+<link rel="stylesheet" href="/static/studio.css">
+<link rel="stylesheet" href="/static/visual.css">
+<script defer src="/static/charts.js"></script>
+<script defer src="/static/studio.js"></script>
+</head>
+<body class="studio">
+<aside>
+  <a class="brand" href="#markets"><i class="ti-hands" aria-hidden="true"></i><span>Trade<b>It</b></span> <small>STUDIO</small></a>
+  <nav aria-label="Research tools">
+    <a href="#markets"><i class="bi bi-grid"></i>Markets</a>
+    <a href="#explain"><i class="bi bi-diagram-3"></i>Explainable AI</a>
+    <a href="#risk"><i class="bi bi-shield-check"></i>Portfolio risk</a>
+    <a href="#optimize"><i class="bi bi-sliders"></i>Optimization</a>
+    <a href="#health"><i class="bi bi-activity"></i>Data quality</a>
+    <a href="#ledger"><i class="bi bi-journal-text"></i>Paper ledger</a>
+    <a href="#settings"><i class="bi bi-person-circle"></i>Account</a>
+  </nav>
+  <footer><a id="desk" hidden href="/"><i class="bi bi-arrow-left"></i> Workstation</a>
+  <button id="guide">Quick tour <i class="bi bi-question-circle"></i></button></footer>
+</aside>
+<main>
+  <header>
+    <form id="search"><i class="bi bi-search"></i><input id="symbol" maxlength="27" aria-label="Indian equity symbol" required value="RELIANCE.NS"><button>Load</button></form>
+    <div class="tools">
+      <select id="mode" aria-label="Price source"><option value="demo">Synthetic demo</option><option value="market">Market data</option></select>
+      <button id="theme" aria-label="Toggle theme" title="Toggle light or dark"><i class="bi bi-moon-stars"></i></button>
+      <button id="pdf" title="Print or save as PDF" aria-label="Print or save as PDF"><i class="bi bi-printer"></i></button>
+      <button id="export" title="Download JSON" aria-label="Download JSON"><i class="bi bi-download"></i></button>
+    </div>
+  </header>
+  <div class="heading"><div><small id="context"></small><h1 id="title">Markets</h1></div><span id="identity"></span></div>
+  <div id="notice" role="status"></div>
+  <div id="content"></div>
+  <p class="fine">Research and paper trading only. Prices may be delayed. Simulated results do not predict future performance.</p>
+</main>
+<dialog id="tour"><form method="dialog"><small>TRADEIT STUDIO</small><h2>Explore a research workflow</h2>
+<p>1. Start in Markets with the synthetic demo. Compare a shortlist and try the price filters.</p>
+<p>2. Open Explainable AI to inspect analyst votes and the numbers behind them.</p>
+<p>3. Stress a sample portfolio, then test a moving-average strategy on unseen periods.</p>
+<p>4. Check Data quality before using market data. Print any dashboard or export its inputs and results.</p>
+<button class="primary">Start exploring</button></form></dialog>
+</body>
+</html>
