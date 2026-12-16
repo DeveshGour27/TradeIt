@@ -17,7 +17,17 @@ def test_ui_root_and_static_assets():
     assert "TradeIt" in resp.text
     for nav_label in ("Terminal", "Backtest", "Swarm", "Ledger", "Halt"):
         assert nav_label in resp.text
-    for asset in ("/static/styles.css", "/static/visual.css", "/static/motion.js", "/static/charts.js", "/static/app.js"):
+    assert "/static/assets/images/tradeit-handshake.png" in resp.text
+    assert "/static/assets/libs/apexcharts/apexcharts.min.js" in resp.text
+    assert "/static/charts.js" in resp.text and "/static/visual.css" not in resp.text
+    studio = client.get("/studio").text
+    assert "/static/studio-charts.js" in studio and "/static/visual.css" in studio
+    assert "/static/charts.js" not in studio
+    for asset in (
+        "/static/styles.css", "/static/visual.css", "/static/motion.js", "/static/charts.js",
+        "/static/studio-charts.js", "/static/app.js", "/static/assets/images/tradeit-handshake.png",
+        "/static/assets/libs/apexcharts/apexcharts.min.js",
+    ):
         r = client.get(asset)
         assert r.status_code == 200, asset
         if asset == "/static/app.js":

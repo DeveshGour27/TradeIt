@@ -5,28 +5,28 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>TradeIt — Quantitative Workstation (NSE/BSE)</title>
   <meta name="description" content="TradeIt Institutional Quantitative Workstation for NSE, BSE, Indices, and Global Markets." />
-  <link rel="icon" type="image/svg+xml" href="/static/studio-icon.svg" />
+  <link rel="icon" type="image/png" href="/static/assets/images/tradeit-handshake.png" />
 
   <!-- Spark Admin Local Libraries -->
   <link rel="stylesheet" href="/static/assets/libs/bootstrap/css/bootstrap.min.css" />
   <link rel="stylesheet" href="/static/assets/libs/bootstrap-icons/bootstrap-icons.css" />
+  <link rel="stylesheet" href="/static/assets/libs/apexcharts/apexcharts.css" />
 
   <!-- Spark Design System + TradeIt Bridge Styles -->
   <link rel="stylesheet" href="/static/assets/css/main.css" />
-  <link rel="stylesheet" href="/static/styles.css?v=29" />
+  <link rel="stylesheet" href="/static/styles.css?v=4ca3cfe-1" />
   <link rel="stylesheet" href="/static/strategy-lab.css?v=2" />
   <link rel="stylesheet" href="/static/replay.css?v=1" />
-  <link rel="stylesheet" href="/static/visual.css?v=1" />
 </head>
 <body>
 
   <!-- ==========================================
-       START: Spark Sidebar Component
+       START: Spark Sidebar Component (Dark Forest Green)
        ========================================== -->
   <aside class="sidebar-wrapper" id="sidebar">
     <a href="#terminal" class="sidebar-brand" id="brand-home-link" role="button" tabindex="0" aria-label="Go to Terminal" title="Go to Terminal" style="cursor:pointer;">
-      <i class="ti-hands" aria-hidden="true"></i>
-      <span class="tradeit-wordmark">Trade<b>It</b></span>
+      <img src="/static/assets/images/tradeit-handshake.png" alt="TradeIt" class="sidebar-brand-icon" />
+      <span class="tradeit-wordmark">Trade<svg class="tradeit-i-person" viewBox="0 0 30 44" fill="none" xmlns="http://www.w3.org/2000/svg" aria-label="i"><circle cx="15" cy="4.8" r="4.1" fill="#B4F105"/><path fill-rule="evenodd" clip-rule="evenodd" d="M11.6 10.8C10.4 10.8 9.3 11.3 8.5 12.1L2.6 18.0C1.8 18.8 1.8 20.1 2.6 20.9L8.2 25.4L9.2 42.8C9.2 43.5 9.8 44 10.5 44H13.0C13.7 44 14.2 43.5 14.3 42.8L14.7 28.0H15.3L15.7 42.8C15.8 43.5 16.3 44 17.0 44H19.5C20.2 44 20.8 43.5 20.8 42.8L21.8 25.4L27.4 20.9C28.2 20.1 28.2 18.8 27.4 18.0L21.5 12.1C20.7 11.3 19.6 10.8 18.4 10.8H11.6ZM9.6 16.4L6.4 19.4L9.3 21.8L9.6 16.4ZM20.4 16.4L20.7 21.8L23.6 19.4L20.4 16.4Z" fill="#B4F105"/></svg>t</span>
     </a>
 
     <div class="flex-grow-1 sidebar-scroll-body">
@@ -125,6 +125,14 @@
       </div>
     </div>
 
+    <!-- Sidebar Footer Profile Card -->
+    <div class="sidebar-profile">
+      <img src="/static/assets/images/avatar.png" alt="Quant Desk" class="sidebar-profile-img" />
+      <div class="sidebar-profile-info">
+        <div class="sidebar-profile-name">Quant Desk</div>
+        <div class="sidebar-profile-email" id="sidebar-market-meta">NSE · BSE · INR Ledger</div>
+      </div>
+    </div>
   </aside>
   <!-- ==========================================
        END: Spark Sidebar Component
@@ -147,7 +155,7 @@
 
         <!-- Quick Actions Dropdown -->
         <div class="dropdown">
-          <button class="btn-quick-action dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false" id="quick-actions-dropdown" aria-label="Create">
+          <button class="btn-quick-action dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false" id="quick-actions-dropdown">
             <i class="bi bi-plus-lg"></i>
             <span>Create</span>
           </button>
@@ -168,7 +176,7 @@
           class="navbar-search-input"
           id="ticker-input"
           value="RELIANCE.NS"
-          placeholder="Search equities or indices"
+          placeholder="Search NSE (HDFCBANK), BSE (500180.BO), Index (^NSEI), Global (AAPL)..."
           autocomplete="off"
           aria-label="Universal Symbol Search"
         />
@@ -195,7 +203,7 @@
           <i class="bi bi-arrows-fullscreen"></i>
         </button>
 
-        <button class="navbar-action-btn" type="button" aria-label="Toggle dark mode" id="btn-theme-toggle" title="Toggle dark mode">
+        <button class="navbar-action-btn" type="button" aria-label="Toggle Charcoal Dark Mode" id="btn-theme-toggle" title="Toggle Charcoal Dark Mode">
           <i class="bi bi-moon-stars" id="theme-toggle-icon"></i>
         </button>
 
@@ -203,7 +211,7 @@
         <div class="dropdown">
           <button class="navbar-action-btn dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false" id="btn-notifications" data-bs-auto-close="outside" title="Market Feed & Engine Status">
             <i class="bi bi-bell"></i>
-
+            <span class="navbar-action-badge"></span>
           </button>
           <div class="dropdown-menu dropdown-menu-end dropdown-menu-notification p-0" aria-labelledby="btn-notifications">
             <div class="notification-header">
@@ -216,7 +224,7 @@
                   <p class="notification-text">Paper trading · <span id="engine-status">Checking status</span></p>
                   <span class="notification-time" id="market-source-tag">source: --</span>
                 </div>
-
+                <span class="notification-unread-dot"></span>
               </div>
             </div>
           </div>
@@ -283,28 +291,72 @@
          =================================================================== -->
     <div class="ws-view active" id="view-research" data-view-panel="research">
 
-      <section class="market-summary" aria-label="Market summary">
-        <div id="active-hero-quote">
-          <div class="ti-quote-name"><strong id="active-sym-code">RELIANCE.NS</strong><span id="active-sym-exchange">NSE</span></div>
-          <div id="hero-live-price">—</div>
-          <span id="hero-day-change">—</span>
-          <i class="ti-hands ti-hero-hands" aria-hidden="true"></i>
-          <div id="active-hero-meta">Awaiting prices</div>
+      <!-- TOP AREA: Spark 3 Stat Cards Row -->
+      <div class="row g-3 mb-4 market-summary">
+        <!-- Stat Card 1: Spark Dark Forest Green Alert Banner -> Active Symbol Live Hero Quote -->
+        <div class="col-md-4">
+          <div class="card alert-green-card hero-quote-box mb-0" id="active-hero-quote">
+            <div class="position-relative z-index-2">
+              <div class="d-flex align-items-center justify-content-between gap-2 mb-2">
+                <span class="alert-green-badge mb-0" id="active-sym-exchange">NSE</span>
+                <span class="alert-green-date mb-0" id="active-hero-meta">Awaiting prices</span>
+              </div>
+              <div class="d-flex align-items-baseline justify-content-between gap-2 mt-2">
+                <div class="alert-green-text mb-1" id="active-sym-code">RELIANCE.NS</div>
+              </div>
+              <div class="stat-value mb-1" id="hero-live-price" data-counter data-format="inr">--</div>
+              <span class="tag" id="hero-day-change">-- (--%)</span>
+            </div>
+            <a href="#backtest" class="alert-green-link z-index-2 mt-3" id="hero-goto-backtest">
+              <span>Open backtest</span>
+              <i class="bi bi-arrow-right"></i>
+            </a>
+
+            <!-- TradeIt handshake watermark -->
+            <img src="/static/assets/images/tradeit-handshake.png" alt="" class="alert-green-bg-shape handshake-bg-shape" />
+          </div>
         </div>
-        <div class="ti-snapshot">
-          <div class="ti-summary-label">Price return<a href="#backtest" id="hero-goto-backtest">Backtest <i class="bi bi-arrow-up-right"></i></a></div>
-          <strong id="stat-ret">—</strong>
-          <span id="return-window">First to last close</span>
-          <div class="ti-range"><span id="range-pin" hidden></span></div>
-          <div id="stat-range">Range unavailable</div>
+
+        <!-- Stat Card 2: Window Return & High/Low Range + Sparkline -->
+        <div class="col-md-4">
+          <div class="card card-stat ledger-kpi-card kpi-cash h-100 mb-0">
+            <div class="d-flex align-items-center justify-content-between gap-2">
+              <span class="stat-label mb-0">Price return</span>
+              <span class="ledger-kpi-badge kpi-cash" aria-hidden="true"><i class="bi bi-activity"></i></span>
+            </div>
+            <div class="stat-value" id="stat-ret">—</div>
+            <small class="summary-caption" id="return-window">First to last close</small>
+            <div class="sparkline-inline-box">
+              <div id="income-sparkline"></div>
+            </div>
+            <div class="ledger-kpi-foot kpi-cash fs-xs" id="stat-ret-wrap">
+              <span id="stat-range">--</span>
+            </div>
+          </div>
         </div>
-        <div class="ti-snapshot">
-          <div class="ti-summary-label">Paper NAV<button type="button" id="btn-res-open-ledger">Ledger <i class="bi bi-arrow-up-right"></i></button></div>
-          <strong id="res-tele-nav">—</strong>
-          <div id="res-tele-pnl-wrap"><span id="res-tele-pnl">—</span></div>
-          <a class="ti-risk-link" href="#allocation"><i class="bi bi-pie-chart"></i> Capital allocation <i class="bi bi-arrow-down"></i></a>
+
+        <!-- Stat Card 3: Portfolio NAV Preview & Sparkline -->
+        <div class="col-md-4">
+          <div class="card card-stat ledger-kpi-card kpi-nav h-100 mb-0">
+            <div class="d-flex align-items-center justify-content-between gap-2">
+              <span class="stat-label mb-0">Paper portfolio</span>
+              <div class="d-flex align-items-center gap-2">
+                <button type="button" class="btn-custom btn-custom-light btn-custom-sm" id="btn-res-open-ledger">Ledger <i class="bi bi-arrow-up-right"></i></button>
+                <span class="ledger-kpi-badge kpi-nav" aria-hidden="true"><i class="bi bi-graph-up-arrow"></i></span>
+              </div>
+            </div>
+            <div class="stat-value" id="res-tele-nav">—</div>
+            <small class="summary-caption">Net asset value · INR</small>
+            <div class="allocation-summary">
+              <div><span>Invested</span><strong id="summary-invested">—</strong></div>
+              <div class="allocation-track"><div id="summary-allocation"></div></div>
+            </div>
+            <div class="ledger-kpi-foot kpi-nav fs-xs" id="res-tele-pnl-wrap">
+              <span id="res-tele-pnl">--</span>
+            </div>
+          </div>
         </div>
-      </section>
+      </div>
 
       <!-- Research Analytical Modules (Switched via Sidebar) -->
       <div class="analytical-deck mb-4" id="analytical-deck">
@@ -355,7 +407,9 @@
                 <div class="tm-grid">
                   <article class="card tm-prices">
                     <div class="tm-horizontal"><h3 id="tm-ticker"></h3><strong id="tm-quote"></strong><b id="tm-day"></b></div>
-                    <div><svg id="tm-candles" aria-label="Revealed sessions"></svg></div>
+                    <div id="tm-ohlc"></div>
+                    <svg id="tm-candles" role="img" aria-label="Last 60 revealed sessions with moving averages and volume"></svg>
+                    <small>60 revealed sessions · Solid line SMA 20 · Dashed line SMA 50</small>
                   </article>
                   <article class="card tm-ticket">
                     <div class="tm-kicker">YOUR REPLAY ACCOUNT</div>
@@ -386,7 +440,7 @@
                   <h3>Performance race</h3>
                   <p>Everyone starts with ₹10,00,000. The ML and buy-and-hold portfolios size entries at 95% of cash using the last close.</p>
                   <div id="tm-scores"></div>
-                  <div><svg id="tm-race" aria-label="Returns since replay start"></svg></div>
+                  <svg id="tm-race" role="img" viewBox="0 0 800 160" aria-label="Returns since replay start"></svg>
                   <small id="tm-axis"></small>
                 </article>
                 <article class="card">
@@ -502,9 +556,11 @@
                   <div class="card-header mb-2">
                     <div>
                       <h2 class="card-title">Price history</h2>
-                      <p class="page-subtitle" id="bar-interval">Candlesticks</p>
+                      <p class="page-subtitle"><span id="bar-interval">Candlesticks</span>
+                        <span class="sma-key" id="key-20" hidden>SMA 20</span>
+                        <span class="sma-key" id="key-50" hidden>SMA 50</span></p>
                     </div>
-                    <div class="period-tabs" id="period-tabs" role="group" aria-label="Price history window">
+                    <div class="period-tabs" id="period-tabs" role="tablist">
                       <div class="period-pill-slider" id="period-pill-slider" aria-hidden="true"></div>
                       <button type="button" class="period-tab" data-period="1d" data-interval="5m">1D</button>
                       <button type="button" class="period-tab" data-period="5d" data-interval="1d">5D</button>
@@ -515,6 +571,18 @@
                       <button type="button" class="period-tab" data-period="2y" data-interval="1d">2Y</button>
                       <button type="button" class="period-tab" data-period="5y" data-interval="1wk">5Y</button>
                     </div>
+                  </div>
+
+                  <div class="ohlc-readout" id="ohlc-readout">
+                    <span><strong id="ro-sym">RELIANCE.NS</strong></span>
+                    <span>Date: <strong id="ro-date">--</strong></span>
+                    <span>O: <strong id="ro-open">--</strong></span>
+                    <span>H: <strong id="ro-high">--</strong></span>
+                    <span>L: <strong id="ro-low">--</strong></span>
+                    <span>C: <strong id="ro-close">--</strong></span>
+                    <span>Vol: <strong id="ro-vol">--</strong></span>
+                    <span>SMA20: <strong id="ro-sma20">--</strong></span>
+                    <span>SMA50: <strong id="ro-sma50">--</strong></span>
                   </div>
 
                   <div id="feed-health" role="status"></div>
@@ -670,11 +738,10 @@
                         <h3 class="card-title">Equity Curve &amp; Drawdown</h3>
                         <label class="form-switch-custom mb-0">
                           <input type="checkbox" class="form-switch-input-custom" id="bt-benchmark-toggle" />
-                          <span>Buy &amp; hold</span>
+                          <span class="fs-xs text-muted-green" id="bt-equity-meta">Buy &amp; Hold</span>
                         </label>
                       </div>
-                      <small id="bt-equity-meta"></small>
-                      <small id="bt-benchmark-notice" role="status"></small>
+                      <small id="bt-benchmark-notice" class="text-muted-green" role="status"></small>
                       <div class="equity-chart-box" id="equity-chart-box">
                         <svg id="equity-svg" viewBox="0 0 700 290" aria-label="Equity Curve and Drawdown Chart"></svg>
                       </div>
@@ -785,7 +852,7 @@
           <div class="col-md-6">
             <div class="card mb-0 h-100">
               <div class="card-header">
-                <h2 class="card-title">Market and portfolio indicators</h2>
+                <h2 class="card-title">Market &amp; Regime Overview</h2>
               </div>
 
               <div class="d-flex flex-column gap-3">
@@ -833,7 +900,7 @@
           </div>
 
           <div class="col-md-6">
-            <div id="allocation" class="card alloc-summary-card d-flex flex-column justify-content-between mb-0 h-100">
+            <div class="card alloc-summary-card d-flex flex-column justify-content-between mb-0 h-100">
               <div class="card-header mb-0">
                 <h2 class="card-title">Capital Allocation</h2>
               </div>
@@ -873,10 +940,10 @@
                 <div class="stat-value mb-0" id="tele-dd" data-counter data-format="pct">--</div>
               </div>
               <a href="#positions-body" class="alert-green-link z-index-2 mt-3" id="btn-back-to-research">
-                <span>Research Lab</span>
+                <span>← Back to Research Lab</span>
                 <i class="bi bi-arrow-left"></i>
               </a>
-              <i class="ti-hands ti-hero-hands" aria-hidden="true"></i>
+              <img src="/static/assets/images/tradeit-handshake.png" alt="" class="alert-green-bg-shape handshake-bg-shape" />
             </div>
           </div>
 
@@ -1145,7 +1212,7 @@
     <!-- START: Spark Footer Component -->
     <footer class="footer-custom">
       <div class="footer-left">
-        <span class="footer-logo">TradeIt</span>
+        <span class="footer-logo"><img src="/static/assets/images/tradeit-handshake.png" alt="" class="handshake-mini-icon" /> TradeIt</span>
         <span class="footer-separator">|</span>
         <span class="footer-copy">NSE · BSE · Global Quantitative Workstation &amp; 2026 Indian Tax Engine</span>
       </div>
@@ -1231,12 +1298,13 @@
 
   <!-- Local Spark Third-Party Libraries + TradeIt Modules -->
   <script src="/static/assets/libs/bootstrap/js/bootstrap.bundle.min.js"></script>
-  <script src="/static/motion.js?v=9"></script>
-  <script src="/static/charts.js?v=9"></script>
-  <script src="/static/evaluation.js?v=3"></script>
-  <script src="/static/replay.js?v=2"></script>
+  <script src="/static/assets/libs/apexcharts/apexcharts.min.js"></script>
+  <script src="/static/motion.js?v=4ca3cfe-1"></script>
+  <script src="/static/charts.js?v=4ca3cfe-1"></script>
+  <script src="/static/evaluation.js?v=4ca3cfe-1"></script>
+  <script src="/static/replay.js?v=4ca3cfe-1"></script>
   <script src="/static/strategy-lab.js?v=2"></script>
   <script src="/static/hypotheses.js?v=1"></script>
-  <script src="/static/app.js?v=35"></script>
+  <script src="/static/app.js?v=4ca3cfe-1"></script>
 </body>
 </html>

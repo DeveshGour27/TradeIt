@@ -156,7 +156,7 @@
       note(d.sources.map(s=>s.listing+" · "+s.source+" · "+s.date).join(" / "))),
       card("Sector exposure",Object.entries(d.sectors).map(([k,v])=>pair(k,pct(v))+bar(v)).join(""))+
       card("Stress test",'<label>Uniform equity shock<input id="shock" type="range" min="-50" max="50" value="-15"></label><div id="stress"></div>'+note("Cash unchanged. A scenario, not a forecast.")))+
-      card("Daily return correlations",table(["Equity",...d.symbols],d.correlations.map((row,i)=>[esc(d.symbols[i]),...row.map(v=>heat(v,1))]))+note("Indigo indicates positive correlation. Coral indicates negative correlation. A dash means variance was insufficient."));
+      card("Daily return correlations",table(["Equity",...d.symbols],d.correlations.map((row,i)=>[esc(d.symbols[i]),...row.map(v=>heat(v,1))]))+note("Green indicates positive correlation. Red indicates negative correlation. A dash means variance was insufficient."));
   }
   function optimize(d){
     const cells=grid.fast.map(a=>[a,...grid.slow.map(b=>{

@@ -45,6 +45,10 @@
     totalFeesPaid: 0,
     customStrategySlugs: new Set(),
     customPresetSlugs: new Set(),
+    apexCharts: {
+      income: null,
+      allocation: null,
+    },
   };
 
   const UI_STATE_KEY = "tradeit_workstation_ui_v1";
@@ -114,7 +118,6 @@
 
     document.querySelectorAll("#period-tabs .period-tab").forEach((t) => {
       t.classList.toggle("active", t.dataset.period === state.period);
-      t.setAttribute("aria-pressed", String(t.dataset.period === state.period));
     });
   }
 
@@ -152,25 +155,16 @@
     ]);
   }
 
-  const deckTitles = {
-    "live-signal":"Market overview", backtest:"Strategy lab", swarm:"Research committee",
-    evaluation:"Analyst Lab", replay:"Market replay"
-  };
-
   function switchDeckTab(tabName, opts = {}) {
     const valid = ["live-signal", "backtest", "swarm", "evaluation", "replay"].includes(tabName) ? tabName : "live-signal";
     const leavingLab = ["evaluation","replay"].includes(state.activeDeckTab) && valid === "live-signal";
     state.activeDeckTab = valid;
-    document.body.dataset.deck = valid;
-    if (state.activeView === "research") {
-      document.getElementById("page-main-title").textContent = deckTitles[valid];
-    }
     if (deferredTerminal && valid !== "replay") {
       deferredTerminal = false;
       loadTerminalData();
     }
     if (leavingLab && document.getElementById("ls-auto-sync")?.checked) loadLiveSignal(false);
-    document.getElementById("view-research").classList.toggle("lab-open", valid !== "live-signal");
+    document.getElementById("view-research").classList.toggle("lab-open", ["evaluation","replay"].includes(valid));
     if (valid === "evaluation") window.analystLab.open();
 
     document.querySelectorAll(".deck-pane").forEach((pane) => {
@@ -187,7 +181,6 @@
       }
     });
 
-    if (valid === "live-signal") requestAnimationFrame(positionPeriodSlider);
     if (valid === "replay" && state.activeView === "research") window.marketReplay.open();
     else window.marketReplay.hide();
     if (opts.scroll) {
@@ -253,7 +246,6 @@
       el.hidden = k !== target;
     });
 
-    document.body.dataset.workspace = target;
     const activeEl = views[target];
     if (activeEl) {
       void activeEl.offsetWidth;
@@ -262,8 +254,8 @@
     }
 
     if (target === "research") {
-      if (mainTitle) mainTitle.textContent = deckTitles[state.activeDeckTab];
-      if (mainSub) mainSub.textContent = "";
+      if (mainTitle) mainTitle.textContent = "Market overview";
+      if (mainSub) mainSub.textContent = "Explore price history and track your paper portfolio.";
       if (watchBar) watchBar.classList.remove("d-none");
       requestAnimationFrame(() => positionPeriodSlider());
     } else if (target === "trading") {
@@ -316,8 +308,46 @@
     });
   }
 
+  function renderSparklineChart(slotKey, containerId, seriesData, colorHex) {
+    if (typeof ApexCharts === "undefined") return;
+    const container = document.getElementById(containerId);
+    if (!container) return;
+    const prev = state.apexCharts[slotKey];
+    if (prev && typeof prev.destroy === "function") {
+      try { prev.destroy(); } catch {}
+    }
+    container.innerHTML = "";
+    state.apexCharts[slotKey] = null;
+    if (seriesData.length < 2) return;
+    const chart = new ApexCharts(container, {
+      series: [{ data: seriesData }],
+      chart: {
+        type: "area",
+        height: 44,
+        sparkline: { enabled: true },
+        animations: { enabled: true, speed: 350 },
+      },
+      stroke: { curve: "smooth", width: 2.2 },
+      fill: {
+        type: "gradient",
+        gradient: {
+          shadeIntensity: 1,
+          opacityFrom: 0.28,
+          opacityTo: 0.02,
+          stops: [0, 95, 100],
+        },
+      },
+      colors: [colorHex],
+      tooltip: { enabled: false },
+    });
+    state.apexCharts[slotKey] = chart;
+    chart.render();
+  }
+
   function renderAllocationDonut(portfolio) {
+    if (typeof ApexCharts === "undefined") return;
     const container = document.getElementById("views-chart");
+    if (!container || !portfolio) return;
     const cashVal = Math.max(0, Math.round(Number(portfolio.cash || 0)));
     const equityVal = Math.max(0, Math.round(Number(portfolio.positions_value || 0)));
     const totalNav = Math.max(1, Math.round(Number(portfolio.total_nav || cashVal + equityVal)));
@@ -329,9 +359,66 @@
     if (cashEl) cashEl.textContent = `₹${cashVal.toLocaleString("en-IN")} · ${cashPct}%`;
     if (eqEl) eqEl.textContent = `₹${equityVal.toLocaleString("en-IN")} · ${eqPct}%`;
 
-    container.style.setProperty("--cash-share", cashPct+"%");
-    container.classList.toggle("empty-allocation", !(cashVal+equityVal));
-    container.setAttribute("aria-hidden","true");
+    const opts = {
+      series: equityVal > 0 ? [cashVal, equityVal] : [cashVal || 1],
+      labels: equityVal > 0 ? ["Cash Reserve", "Deployed Equity"] : ["Cash Reserve"],
+      chart: {
+        type: "donut",
+        height: 235,
+        fontFamily: "Plus Jakarta Sans, sans-serif",
+      },
+      colors: equityVal > 0 ? ["#B4F105", "#051C12"] : ["#B4F105"],
+      dataLabels: { enabled: false },
+      legend: { show: false },
+      stroke: { width: 0 },
+      states: {
+        hover: { filter: { type: "none" } },
+        active: { filter: { type: "none" } },
+      },
+      plotOptions: {
+        pie: {
+          expandOnClick: true,
+          customScale: 1.05,
+          donut: {
+            size: "66%",
+            labels: {
+              show: true,
+              name: { show: true, fontSize: "11px", color: "#6C7E75", offsetY: -4 },
+              value: {
+                show: true,
+                fontSize: "15px",
+                fontWeight: 700,
+                color: "#0B130F",
+                offsetY: 4,
+                formatter: (v) => `₹${Math.round(Number(v)).toLocaleString("en-IN")}`,
+              },
+              total: {
+                show: true,
+                label: "Total NAV",
+                fontSize: "11px",
+                color: "#6C7E75",
+                formatter: () => `₹${(totalNav / 100000).toFixed(2)}L`,
+              },
+            },
+          },
+        },
+      },
+      tooltip: {
+        enabled: false,
+      },
+    };
+
+    const existing = state.apexCharts.allocation;
+    if (existing && typeof existing.updateOptions === "function") {
+      try {
+        existing.updateOptions(opts, false, true);
+        return;
+      } catch {}
+    }
+    container.innerHTML = "";
+    const chart = new ApexCharts(container, opts);
+    state.apexCharts.allocation = chart;
+    chart.render();
   }
 
   function closeMobileSidebar() {
@@ -349,14 +436,14 @@
     const btn = document.getElementById("btn-theme-toggle");
     if (btn) {
       btn.setAttribute("aria-pressed", isDark ? "true" : "false");
-      btn.title = isDark ? "Switch to light mode" : "Switch to dark mode";
+      btn.title = isDark ? "Switch to Light Mode" : "Toggle Charcoal Dark Mode";
     }
   }
 
   function toggleThemeMode() {
     state.darkMode = !state.darkMode;
-    applyThemeMode();
     localStorage.setItem("tradeit.studio.theme",state.darkMode?"dark":"light");
+    applyThemeMode();
     saveUiState();
   }
 
@@ -610,6 +697,8 @@
       document.getElementById("g-dep-label").textContent = `${deployedPct.toFixed(1)}%`;
       document.getElementById("g-dep-fill").style.width = `${deployedPct.toFixed(1)}%`;
 
+      document.getElementById("summary-invested").textContent = deployedPct.toFixed(1) + "% of NAV";
+      document.getElementById("summary-allocation").style.width = deployedPct + "%";
       renderAllocationDonut(p);
 
       renderPositionsTable(p.positions || []);
@@ -848,6 +937,7 @@
         return `
           <button type="button" class="watch-pill ${sym === state.symbol ? "active" : ""}" data-watch-sym="${escapeHtml(sym)}" title="${escapeHtml(sym)} · ₹${pxStr} · ${p.qty} sh">
             <span>${escapeHtml(sym)}</span>
+            <span class="watch-pill-price">₹${pxStr}</span>
             <span class="watch-pill-chg ${up ? "up" : "down"}">${up ? "+" : ""}${pct.toFixed(2)}%</span>
           </button>
         `;
@@ -1030,13 +1120,16 @@
     const last = bars.at(-1);
     const source = window.analystLab.feedHealth(data, isNseLiveSession(), requestedInterval);
     const listing = data.provider_symbol || data.symbol;
+    el("market-source-tag").textContent = el("feed-health").textContent;
     el("active-sym-code").textContent = data.symbol;
     el("active-sym-exchange").textContent = inferExchangeBadge(data.symbol);
     const sourceLabel = listing === data.symbol ? source : source + " via " + listing;
-    el("market-source-tag").textContent = [sourceLabel, el("feed-health").textContent].filter(Boolean).join(" · ");
     const timeZone = /[mh]$/.test(interval) ? " IST" : "";
     el("active-hero-meta").textContent = last ? sourceLabel + " · " + formatDateDdMmYyyy(last.date) + timeZone : source;
+    el("ro-sym").textContent = listing;
     el("bar-interval").textContent = last ? bars.length + " × " + interval + " bars · " + unit.code : "No prices";
+    el("key-20").hidden = bars.length <= 20;
+    el("key-50").hidden = bars.length <= 50;
     state.lastClosePrice = s.last_close ?? 0;
     el("hero-live-price").textContent = unit.price(s.last_close) + (last && unit.code === "pts" ? " pts" : "");
     const change = el("hero-day-change");
@@ -1054,9 +1147,7 @@
     el("return-window").textContent = ret == null ? "Two closes required" :
       formatDateDdMmYyyy(bars[0].date) + " – " + formatDateDdMmYyyy(last.date);
     el("stat-range").textContent = last ? "Low " + unit.price(s.period_low) + " · High " + unit.price(s.period_high) : "Range unavailable";
-    const pin = el("range-pin");
-    pin.hidden = !last || !(s.period_high > s.period_low);
-    if (!pin.hidden) pin.style.left = (100*(s.last_close-s.period_low)/(s.period_high-s.period_low))+"%";
+    renderSparklineChart("income", "income-sparkline", bars.map(b => b.close), ret < 0 ? "#ef6257" : "#16a477");
     renderFundamentals(fund, unit);
     setGauge("rsi", s.latest_rsi14, s.latest_rsi14?.toFixed(1));
     const high = fund.fiftyTwoWeekHigh;
@@ -1069,7 +1160,15 @@
     const ratio = average > 0 && last.volume > 0 ? last.volume / average : NaN;
     setGauge("vol", ratio * 50, ratio.toFixed(2) + "×");
 
-    C.renderCandleChart(el("candle-svg"), bars, listing, unit.price);
+    function readBar(bar) {
+      el("ro-date").textContent = formatDateDdMmYyyy(bar?.date) || "—";
+      for (const key of ["open", "high", "low", "close", "sma20", "sma50"]) {
+        el("ro-" + key).textContent = bar?.[key]?.toFixed(2) ?? "—";
+      }
+      el("ro-vol").textContent = bar?.volume?.toLocaleString(unit.locale) ?? "—";
+    }
+    if (!last) readBar(null);
+    C.renderCandleChart(el("candle-svg"), bars, listing, readBar);
   }
 
   let marketRequest = 0;
@@ -1247,9 +1346,9 @@
       el.textContent = "--";
       el.className = id === "bt-dd" ? "kpi-card-val neg" : "kpi-card-val";
     });
+    document.getElementById("bt-equity-meta").textContent = "equity.csv";
     benchmarkRequest++;
     document.getElementById("bt-benchmark-notice").textContent = "";
-    document.getElementById("bt-equity-meta").textContent = "";
     C.renderEquityChart(document.getElementById("equity-svg"), []);
     document.getElementById("bt-trades-body").innerHTML =
       '<tr><td colspan="4" class="mono" style="color:var(--ink-muted);">Select or execute a run to inspect fills.</td></tr>';
@@ -2262,10 +2361,7 @@
 
     document.querySelectorAll("#period-tabs .period-tab").forEach((tab) => {
       tab.addEventListener("click", () => {
-        document.querySelectorAll("#period-tabs .period-tab").forEach(t => {
-          t.classList.remove("active");
-          t.setAttribute("aria-pressed", String(t === tab));
-        });
+        document.querySelectorAll("#period-tabs .period-tab").forEach((t) => t.classList.remove("active"));
         tab.classList.add("active");
         positionPeriodSlider();
         resetSignal();
@@ -2541,7 +2637,10 @@
     const verdict = String(sig.verdict || "hold").toLowerCase();
     const pm = sig.pm || {};
     const snap = sig.snapshot || {};
-
+    const ci = snap.chart_indicators || {};
+    const dt = snap.daily_trend || {};
+    const fd = snap.fundamentals || {};
+    const pt = snap.portfolio || {};
 
     const banner = document.getElementById("ls-banner");
     const stamp = document.getElementById("ls-verdict-stamp");
@@ -2581,7 +2680,15 @@
       timeZone: "Asia/Kolkata", hour12: false,
     }) + " IST" : "time unknown";
     const interval = snap.interval || sig.interval || state.interval;
-    document.getElementById("ls-meta").textContent = "Analyzed " + ts + " · " + interval + " bars";
+    const rsi = interval === "1d" ? ci.rsi14 ?? dt.daily_rsi14 : ci.rsi14;
+    const metaEl = document.getElementById("ls-meta");
+    if (metaEl) {
+      const labels = [sig.symbol || state.symbol, "Last " + price(snap.last_close), interval + " RSI " + (rsi ?? "—")];
+      if (interval !== "1d") labels.push("1d RSI " + (dt.daily_rsi14 ?? "—"));
+      if (snap.end_date) labels.push("Last bar " + formatDateDdMmYyyy(snap.end_date));
+      labels.push("Analyzed " + ts);
+      metaEl.textContent = labels.join(" · ");
+    }
 
     const lvlEl = document.getElementById("ls-levels");
     if (lvlEl) {
@@ -2596,19 +2703,48 @@
     const applyBtn = document.getElementById("btn-apply-signal-order");
     if (applyBtn) applyBtn.disabled = verdict === "hold" || !(pm.entry_price > 0);
 
+    const kvsForRole = (role) => {
+      if (role === "technical_analyst") {
+        return [
+          [`${interval} RSI(14)`, rsi ?? "—"],
+          [`${interval} SMA20`, price(ci.sma20)],
+          [`${interval} SMA50`, price(ci.sma50)],
+          ["Low / High", `${price(snap.period_low)} / ${price(snap.period_high)}`],
+        ];
+      }
+      if (role === "valuation_risk_analyst") {
+        const peStr = `${fd.trailingPE ?? "--"} / ${fd.forwardPE ?? "--"}`;
+        return [
+          ["P/E (T / F)", peStr],
+          ["Target Mean", price(fd.targetMeanPrice)],
+          ["Held Weight", `${pt.held_weight_pct ?? 0}% (${pt.held_qty ?? 0} sh)`],
+          ["Max Buy Cap", `${pt.max_additional_buy_qty ?? 0} sh`],
+        ];
+      }
+      return [
+        ["Entry", price(pm.entry_price)],
+        ["Stop Loss", price(pm.stop_loss)],
+        ["Target", price(pm.target_price)],
+        ["Action Qty", `${pm.suggested_qty ?? 0} sh`],
+      ];
+    };
+
     const grid = document.getElementById("ls-agents-grid");
     if (grid) {
       grid.innerHTML = (sig.agents || [])
-        .filter(a => a.role !== "pm_signal")
         .map((a) => {
           const st = String(a.stance || "hold").toLowerCase();
           const cls = st === "buy" ? "green" : st === "sell" ? "clay" : "amber";
+          const kvs = kvsForRole(a.role)
+            .map(([k, v]) => `<div class="ls-kv-item"><span class="ls-kv-k">${escapeHtml(k)}</span><span class="ls-kv-v">${escapeHtml(String(v))}</span></div>`)
+            .join("");
           return `
             <article class="role-card">
               <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
                 <strong class="role-title">${escapeHtml(a.label || a.role)}</strong>
-                <span class="tag ${cls}">${escapeHtml(st.toUpperCase())} (${escapeHtml(String(a.score ?? "—"))})</span>
+                <span class="tag ${cls}">${escapeHtml(st.toUpperCase())} (${a.score ?? 0})</span>
               </div>
+              <div class="ls-kv-grid">${kvs}</div>
               <div class="role-report">${escapeHtml(a.summary || "")}</div>
               <div class="panel-meta">model: ${escapeHtml(a.model || "quantitative")}</div>
             </article>

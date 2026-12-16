@@ -34,13 +34,13 @@ ticker is displayed, synthetic prices, headlines and holdings are invented.
 | [Data quality](http://127.0.0.1:8000/studio#health) | Inspect source, date, incomplete bars, duplicates, gaps, response time, API errors, cache share, model usage and estimated token cost. |
 | [Account](http://127.0.0.1:8000/studio#settings) | Register a personal Studio profile. Saved watchlists, alerts and simulated orders are separate per account. |
 
-**Explore the charts** · Hover or tap a point to inspect it. Click to pin or
+**Explore Studio charts** · Hover or tap a point to inspect it. Click to pin or
 release the details. With the chart focused, use the arrow keys to step through
 sessions, Enter to pin and Escape to clear. Zoom with + or −, then drag the
 range slider to move through history. Select a legend entry to hide a series.
-The workstation price chart switches between candles and an area view. The
-backtest comparison requires matching trading dates. The handshake, chart
-reveals and panel transitions respect your device's reduced motion preference.
+
+The workstation uses its original candlestick chart. Hover over a candle to
+read its prices and volume. The backtest comparison requires matching dates.
 
 Use the header buttons to change theme, print or save a PDF, or download the
 current report as JSON. The installable web shell caches public assets only.

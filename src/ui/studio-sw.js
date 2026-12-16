@@ -1,7 +1,7 @@
 // Only public shell files are eligible for caching. Account and analysis responses stay private.
-const version="tradeit-studio-v2";
+const version="tradeit-studio-v3";
 const shell=["/studio","/static/studio.css","/static/studio.js","/static/studio-icon.svg","/static/studio.webmanifest",
-  "/static/charts.js","/static/visual.css","/static/assets/libs/bootstrap-icons/bootstrap-icons.css"];
+  "/static/assets/images/tradeit-handshake.png","/static/studio-charts.js","/static/visual.css","/static/assets/libs/bootstrap-icons/bootstrap-icons.css"];
 self.addEventListener("install",event=>event.waitUntil(caches.open(version).then(c=>c.addAll(shell))));
 self.addEventListener("activate",event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith("tradeit-studio-")&&k!==version).map(k=>caches.delete(k))))));
 self.addEventListener("fetch",event=>{
